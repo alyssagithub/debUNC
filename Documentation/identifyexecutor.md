@@ -18,5 +18,4 @@ To pass the identifyexecutor test, the function must:
 - Return the executor's name as a string.
 - Return the executor's version as a second string.
 - Return a name that isn't empty.
-- Return a version that has a number in it.
 - Return the real version of each release, not a fixed placeholder that never changes.

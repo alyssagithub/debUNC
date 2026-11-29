@@ -17,10 +17,10 @@ ImageLabel.Image = writecustomasset("Image.png", ImageData)
 # Returns
 | Type&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | Description&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; |
 | :-------- | :------- |
-| [string](https://create.roblox.com/docs/luau/strings) | The rbxasset:// id. |
+| [string](https://create.roblox.com/docs/luau/strings) | The asset id, like `rbxasset://` or `rbxtemp://`. |
 
 # Test requirements
 To pass the writecustomasset test, the function must:
 - Write the file it's given.
-- Return an `rbxasset://` id for the file.
+- Return an asset id for the file as a string.
 - Return an id that loads successfully as an asset.

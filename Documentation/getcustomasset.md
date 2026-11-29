@@ -15,11 +15,10 @@ ImageLabel.Image = getcustomasset("Image.png")
 # Returns
 | Type&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | Description&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; |
 | :-------- | :------- |
-| [string](https://create.roblox.com/docs/luau/strings) | The rbxasset:// id. |
+| [string](https://create.roblox.com/docs/luau/strings) | The asset id, like `rbxasset://` or `rbxtemp://`. |
 
 # Test requirements
 To pass the getcustomasset test, the function must:
 - Return an asset id without erroring.
 - Return a string.
-- Return an id that starts with `rbxasset://`.
 - Return an id that loads successfully for an image file.
