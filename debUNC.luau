@@ -867,6 +867,38 @@ const function RunOnGameThread(Callback: () -> ...any): ...any
 	return table.unpack(Results, 2, Results.n)
 end
 
+const function CheckCoreExcluded(GetList: (boolean?) -> {Instance})
+	const CoreServices = {game:GetService("CoreGui"), game:GetService("CorePackages")}
+
+	const function FindCoreService(Item: Instance): Instance?
+		for _, CoreService in CoreServices do
+			if Item:IsDescendantOf(CoreService) then
+				return CoreService
+			end
+		end
+
+		return nil
+	end
+
+	for _, Item in GetList() do
+		const CoreService = FindCoreService(Item)
+
+		if not CoreService then
+			continue
+		end
+
+		error(`included '{Item:GetFullName()}' from {CoreService.Name}, which should only be included if the first param is 'true'`)
+	end
+
+	for _, Item in GetList(true) do
+		if FindCoreService(Item) then
+			return
+		end
+	end
+
+	error("didn't include anything from CoreGui/CorePackages with the first paremeter being 'true'")
+end
+
 const TeleportResults: {[string]: boolean} = {}
 
 const Tests: any = {
@@ -1637,7 +1669,7 @@ const Tests: any = {
 			assert(IsCClosure(print) == true, "should return true for print, which is a C closure")
 			assert(IsCClosure(task.wait) == true, "should return true for task.wait, which is a C closure")
 			assert(not IsCClosure(function() end), "should return false for a function made in the executor")
-			assert(IsCClosure(Formatters.CheckExist("newcclosure")(function() end)) == true, "should return true for a function wrapped with newcclosure")
+			assert(IsCClosure(coroutine.wrap(function() end)) == true, "should return true for a function made by coroutine.wrap, which is a C closure")
 		end,
 	},
 
@@ -2026,6 +2058,8 @@ const Tests: any = {
 				"couldn't find 'PlayerScripts.PlayerModule' in the returned table"
 			)
 
+			CheckCoreExcluded(getloadedmodules)
+
 			const Original = GetPlayerModule():FindFirstChild("CommonUtils") and GetPlayerModule().CommonUtils:FindFirstChild("CameraWrapper")
 
 			if not Original then
@@ -2213,6 +2247,8 @@ const Tests: any = {
 
 				SeenScripts[CurrentScript] = true
 			end
+
+			CheckCoreExcluded(getscripts)
 		end,
 		ReturnType = "table",
 	},
@@ -4511,6 +4547,98 @@ const Tests: any = {
 
 			Formatters.CheckEqual(Proxy.debUNC, "debUNC Original", "a hooked __index after restoring its original function")
 			assert(not pcall(restorefunction, 1), "restoring something that isn't a function should error")
+
+			const function CheckHandle(FunctionName: string, Handle: any)
+				assert(
+					typeof(Handle) == "string" and Handle:match("^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$"),
+					`{FunctionName}'s second return value should be a GUID handle like HttpService:GenerateGUID(false) gives, got '{Handle}'`
+				)
+			end
+
+			const function Chained()
+				return "Original"
+			end
+
+			const Handles = {}
+
+			for _, Letter in {"A", "B", "C"} do
+				local LayerOriginal
+				local Handle
+
+				LayerOriginal, Handle = HookFunction(Chained, function()
+					return `{LayerOriginal()}{Letter}`
+				end)
+
+				CheckHandle("hookfunction", Handle)
+				assert(not table.find(Handles, Handle), "two different hooks got the same handle")
+				table.insert(Handles, Handle)
+			end
+
+			restorefunction(Handles[2])
+
+			const WithoutMiddle = Chained()
+
+			assert(WithoutMiddle == "OriginalAC", `restorefunction(Handle) didn't remove just the middle hook, the function gave '{WithoutMiddle}' instead of 'OriginalAC'`)
+
+			restorefunction(Chained, Handles[3])
+
+			const WithoutLast = Chained()
+
+			assert(WithoutLast == "OriginalA", `restorefunction(Function, Handle) didn't remove just that hook, the function gave '{WithoutLast}' instead of 'OriginalA'`)
+
+			pcall(restorefunction, Handles[2])
+
+			const AfterOldHandle = Chained()
+
+			assert(AfterOldHandle == "OriginalA", `restoring a handle whose hook was already removed changed the function, it gave '{AfterOldHandle}'`)
+
+			const function OtherFunction()
+				return "Other"
+			end
+
+			const OtherHandle = select(2, HookFunction(OtherFunction, function()
+				return "Other Hooked"
+			end))
+
+			assert(not pcall(restorefunction, Chained, OtherHandle), "restorefunction(Function, Handle) should error when the handle is from a different function's hook")
+			assert(OtherFunction() == "Other Hooked", "restoring with another function's handle removed that function's hook")
+
+			restorefunction(OtherFunction)
+			restorefunction(Chained)
+			pcall(restorefunction, Handles[1])
+
+			const AfterWipe = Chained()
+
+			assert(AfterWipe == "Original", `restoring a handle whose hook was already removed changed the function, it gave '{AfterWipe}'`)
+
+			const function MetaIndex()
+				return "Original"
+			end
+
+			const MetaProxy = newproxy(true)
+			const MetaHandles = {}
+
+			getmetatable(MetaProxy).__index = MetaIndex
+
+			for _, Letter in {"A", "B"} do
+				local LayerOriginal
+				local Handle
+
+				LayerOriginal, Handle = Formatters.CheckExist("hookmetamethod")(MetaProxy, "__index", function(...)
+					return `{LayerOriginal(...)}{Letter}`
+				end)
+
+				CheckHandle("hookmetamethod", Handle)
+				table.insert(MetaHandles, Handle)
+			end
+
+			restorefunction(MetaHandles[1])
+
+			const MetaResult = MetaProxy.debUNC
+
+			restorefunction(MetaIndex)
+
+			assert(MetaResult == "OriginalB", `restoring a hookmetamethod hook by its handle didn't remove just that hook, __index gave '{MetaResult}' instead of 'OriginalB'`)
 		end,
 	},
 
@@ -4523,6 +4651,26 @@ const Tests: any = {
 			const function TestFunction()
 				return Key
 			end
+
+			const function ConstantFunction()
+				return "debUNC filtergc constant"
+			end
+
+			const function ProtoFunction()
+				return function()
+					return Key
+				end
+			end
+
+			const function ParameterFunction(First: any, Second: any, ...: any)
+				return First, Second, ...
+			end
+
+			const Thread = coroutine.create(TestFunction)
+			const MetatableKey = `__debUNC{math.random(1, 1e6)}`
+			const Proxy = newproxy(true)
+
+			getmetatable(Proxy)[MetatableKey] = true
 
 			const PairKey = `debUNC pair {math.random()}`
 			const PairValue = `debUNC value {math.random()}`
@@ -4538,6 +4686,99 @@ const Tests: any = {
 				Name = "TestFunction",
 				IgnoreExecutor = false,
 			}), TestFunction), "didn't find the function by its name")
+			assert(
+				not table.find(FilterGc("function", {Name = "TestFunction"}), TestFunction) and not table.find(FilterGc("function", {
+					Name = "TestFunction",
+					IgnoreExecutor = true,
+				}), TestFunction),
+				"found a function made by the executor even though IgnoreExecutor was true"
+			)
+			assert(
+				table.find(FilterGc("function", {
+					Name = "TestFunction",
+					IgnoreExecutor = false,
+					IsCClosure = false,
+				}), TestFunction) and not table.find(FilterGc("function", {
+					Name = "TestFunction",
+					IgnoreExecutor = false,
+					IsCClosure = true,
+				}), TestFunction),
+				"IsCClosure didn't tell a Lua function apart from C functions"
+			)
+			assert(table.find(FilterGc("function", {
+				Name = "ProtoFunction",
+				IgnoreExecutor = false,
+				ProtoCount = 1,
+			}), ProtoFunction), "didn't find a function with one inner function using ProtoCount")
+			assert(table.find(FilterGc("function", {
+				Name = "ParameterFunction",
+				IgnoreExecutor = false,
+				ParameterCount = 2,
+				IsVariadic = true,
+			}), ParameterFunction), "didn't find a function taking 2 parameters and ... using ParameterCount and IsVariadic")
+			assert(table.find(FilterGc("thread", {IgnoreExecutor = false}), Thread), "didn't find a thread made by the executor with IgnoreExecutor set to false")
+			assert(
+				not table.find(FilterGc("thread", {}), Thread) and not table.find(FilterGc("thread", {IgnoreExecutor = true}), Thread),
+				"found a thread made by the executor even though IgnoreExecutor was true"
+			)
+			assert(table.find(FilterGc("userdata", {
+				Typeof = "userdata",
+				HasMetatable = true,
+				MetatableKeys = {MetatableKey},
+			}), Proxy), "didn't find a userdata using Typeof, HasMetatable and MetatableKeys")
+			assert(not table.find(FilterGc("userdata", {
+				Typeof = "userdata",
+				HasMetatable = false,
+			}), Proxy), "found a userdata with a metatable even though HasMetatable was false")
+			assert(table.find(FilterGc("function", {
+				Name = "ConstantFunction",
+				IgnoreExecutor = false,
+				Constants = {"debUNC filtergc constant"},
+			}), ConstantFunction), "didn't find a function using Constants")
+			assert(not table.find(FilterGc("function", {
+				Name = "ConstantFunction",
+				IgnoreExecutor = false,
+				Constants = {"debUNC filtergc missing"},
+			}), ConstantFunction), "Constants didn't filter anything out, it matched a value that doesn't fit")
+			assert(table.find(FilterGc("function", {
+				Name = "TestFunction",
+				IgnoreExecutor = false,
+				Upvalues = {Key},
+			}), TestFunction), "didn't find a function using Upvalues")
+			assert(not table.find(FilterGc("function", {
+				Name = "TestFunction",
+				IgnoreExecutor = false,
+				Upvalues = {"debUNC filtergc missing"},
+			}), TestFunction), "Upvalues didn't filter anything out, it matched a value that doesn't fit")
+			assert(table.find(FilterGc("function", {
+				Name = "ConstantFunction",
+				IgnoreExecutor = false,
+				Hash = Formatters.CheckExist("getfunctionhash")(ConstantFunction),
+			}), ConstantFunction), "didn't find a function using Hash with its getfunctionhash")
+			assert(not table.find(FilterGc("function", {
+				Name = "ConstantFunction",
+				IgnoreExecutor = false,
+				Hash = string.rep("0", 96),
+			}), ConstantFunction), "Hash didn't filter anything out, it matched a value that doesn't fit")
+			assert(table.find(FilterGc("table", {KeyTypes = {[Key] = "boolean"}}), Table), "didn't find a table using KeyTypes")
+			assert(not table.find(FilterGc("table", {KeyTypes = {[Key] = "function"}}), Table), "KeyTypes didn't filter anything out, it matched a value that doesn't fit")
+
+			const ControllerModule = GetPlayerModule():FindFirstChild("BaseCharacterController", true)
+
+			if not ControllerModule then
+				error({Skipped = "this game has no ControlModule with a BaseCharacterController", Environment = true})
+			end
+
+			const GetMoveVector = require(ControllerModule).GetMoveVector
+
+			assert(table.find(FilterGc("function", {
+				Name = "GetMoveVector",
+				Script = ControllerModule,
+			}), GetMoveVector), "didn't find a function using Script")
+			assert(not table.find(FilterGc("function", {
+				Name = "GetMoveVector",
+				Script = GetPlayerModule(),
+			}), GetMoveVector), "Script didn't filter anything out, it matched a value that doesn't fit")
 		end,
 	},
 
@@ -5315,6 +5556,8 @@ const Tests: any = {
 
 				SeenScripts[RunningScript] = true
 			end
+
+			CheckCoreExcluded(getrunningscripts)
 		end,
 	},
 
@@ -5437,6 +5680,113 @@ const Tests: any = {
 
 	getscripthash = {
 		Test = function()
+			const function Sha384(Message: string): string
+				const RoundConstants = {
+				0x428a2f98, 0xd728ae22, 0x71374491, 0x23ef65cd, 0xb5c0fbcf, 0xec4d3b2f, 0xe9b5dba5, 0x8189dbbc,
+				0x3956c25b, 0xf348b538, 0x59f111f1, 0xb605d019, 0x923f82a4, 0xaf194f9b, 0xab1c5ed5, 0xda6d8118,
+				0xd807aa98, 0xa3030242, 0x12835b01, 0x45706fbe, 0x243185be, 0x4ee4b28c, 0x550c7dc3, 0xd5ffb4e2,
+				0x72be5d74, 0xf27b896f, 0x80deb1fe, 0x3b1696b1, 0x9bdc06a7, 0x25c71235, 0xc19bf174, 0xcf692694,
+				0xe49b69c1, 0x9ef14ad2, 0xefbe4786, 0x384f25e3, 0x0fc19dc6, 0x8b8cd5b5, 0x240ca1cc, 0x77ac9c65,
+				0x2de92c6f, 0x592b0275, 0x4a7484aa, 0x6ea6e483, 0x5cb0a9dc, 0xbd41fbd4, 0x76f988da, 0x831153b5,
+				0x983e5152, 0xee66dfab, 0xa831c66d, 0x2db43210, 0xb00327c8, 0x98fb213f, 0xbf597fc7, 0xbeef0ee4,
+				0xc6e00bf3, 0x3da88fc2, 0xd5a79147, 0x930aa725, 0x06ca6351, 0xe003826f, 0x14292967, 0x0a0e6e70,
+				0x27b70a85, 0x46d22ffc, 0x2e1b2138, 0x5c26c926, 0x4d2c6dfc, 0x5ac42aed, 0x53380d13, 0x9d95b3df,
+				0x650a7354, 0x8baf63de, 0x766a0abb, 0x3c77b2a8, 0x81c2c92e, 0x47edaee6, 0x92722c85, 0x1482353b,
+				0xa2bfe8a1, 0x4cf10364, 0xa81a664b, 0xbc423001, 0xc24b8b70, 0xd0f89791, 0xc76c51a3, 0x0654be30,
+				0xd192e819, 0xd6ef5218, 0xd6990624, 0x5565a910, 0xf40e3585, 0x5771202a, 0x106aa070, 0x32bbd1b8,
+				0x19a4c116, 0xb8d2d0c8, 0x1e376c08, 0x5141ab53, 0x2748774c, 0xdf8eeb99, 0x34b0bcb5, 0xe19b48a8,
+				0x391c0cb3, 0xc5c95a63, 0x4ed8aa4a, 0xe3418acb, 0x5b9cca4f, 0x7763e373, 0x682e6ff3, 0xd6b2b8a3,
+				0x748f82ee, 0x5defb2fc, 0x78a5636f, 0x43172f60, 0x84c87814, 0xa1f0ab72, 0x8cc70208, 0x1a6439ec,
+				0x90befffa, 0x23631e28, 0xa4506ceb, 0xde82bde9, 0xbef9a3f7, 0xb2c67915, 0xc67178f2, 0xe372532b,
+				0xca273ece, 0xea26619c, 0xd186b8c7, 0x21c0c207, 0xeada7dd6, 0xcde0eb1e, 0xf57d4f7f, 0xee6ed178,
+				0x06f067aa, 0x72176fba, 0x0a637dc5, 0xa2c898a6, 0x113f9804, 0xbef90dae, 0x1b710b35, 0x131c471b,
+				0x28db77f5, 0x23047d84, 0x32caab7b, 0x40c72493, 0x3c9ebe0a, 0x15c9bebc, 0x431d67c4, 0x9c100d4c,
+				0x4cc5d4be, 0xcb3e42b6, 0x597f299c, 0xfc657e2a, 0x5fcb6fab, 0x3ad6faec, 0x6c44198c, 0x4a475817,
+				}
+				const High = {0xcbbb9d5d, 0x629a292a, 0x9159015a, 0x152fecd8, 0x67332667, 0x8eb44a87, 0xdb0c2e0d, 0x47b5481d}
+				const Low = {0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4}
+
+				const function Add(...: number): (number, number)
+					local SumHigh, SumLow = 0, 0
+
+					for Index = 1, select("#", ...), 2 do
+						const PartHigh, PartLow = select(Index, ...)
+
+						SumHigh += PartHigh
+						SumLow += PartLow
+					end
+
+					return (SumHigh + math.floor(SumLow / 2 ^ 32)) % 2 ^ 32, SumLow % 2 ^ 32
+				end
+
+				const function RotateRight(WordHigh: number, WordLow: number, Amount: number): (number, number)
+					if Amount >= 32 then
+						WordHigh, WordLow, Amount = WordLow, WordHigh, Amount - 32
+					end
+
+					return bit32.bor(bit32.rshift(WordHigh, Amount), bit32.lshift(WordLow, 32 - Amount)), bit32.bor(bit32.rshift(WordLow, Amount), bit32.lshift(WordHigh, 32 - Amount))
+				end
+
+				const function Mix(WordHigh: number, WordLow: number, First: number, Second: number, Third: number, Shift: boolean?): (number, number)
+					const FirstHigh, FirstLow = RotateRight(WordHigh, WordLow, First)
+					const SecondHigh, SecondLow = RotateRight(WordHigh, WordLow, Second)
+					local ThirdHigh, ThirdLow = RotateRight(WordHigh, WordLow, Third)
+
+					if Shift then
+						ThirdHigh, ThirdLow = bit32.rshift(WordHigh, Third), bit32.bor(bit32.rshift(WordLow, Third), bit32.lshift(WordHigh, 32 - Third))
+					end
+
+					return bit32.bxor(FirstHigh, SecondHigh, ThirdHigh), bit32.bxor(FirstLow, SecondLow, ThirdLow)
+				end
+
+				const Padded = table.concat({Message, "\128", string.rep("\0", (111 - #Message) % 128), string.pack(">I8I8", 0, #Message * 8)})
+
+				for BlockStart = 1, #Padded, 128 do
+					const WordsHigh, WordsLow = {}, {}
+
+					for Index = 1, 16 do
+						WordsHigh[Index], WordsLow[Index] = string.unpack(">I4I4", Padded, BlockStart + (Index - 1) * 8)
+					end
+
+					for Index = 17, 80 do
+						const SmallHigh, SmallLow = Mix(WordsHigh[Index - 15], WordsLow[Index - 15], 1, 8, 7, true)
+						const BigHigh, BigLow = Mix(WordsHigh[Index - 2], WordsLow[Index - 2], 19, 61, 6, true)
+
+						WordsHigh[Index], WordsLow[Index] = Add(WordsHigh[Index - 16], WordsLow[Index - 16], SmallHigh, SmallLow, WordsHigh[Index - 7], WordsLow[Index - 7], BigHigh, BigLow)
+					end
+
+					const WorkHigh, WorkLow = table.clone(High), table.clone(Low)
+
+					for Index = 1, 80 do
+						const SumHigh, SumLow = Mix(WorkHigh[5], WorkLow[5], 14, 18, 41)
+						const ChooseHigh = bit32.bxor(bit32.band(WorkHigh[5], WorkHigh[6]), bit32.band(bit32.bnot(WorkHigh[5]), WorkHigh[7]))
+						const ChooseLow = bit32.bxor(bit32.band(WorkLow[5], WorkLow[6]), bit32.band(bit32.bnot(WorkLow[5]), WorkLow[7]))
+						const FirstHigh, FirstLow = Add(WorkHigh[8], WorkLow[8], SumHigh, SumLow, ChooseHigh, ChooseLow, RoundConstants[Index * 2 - 1], RoundConstants[Index * 2], WordsHigh[Index], WordsLow[Index])
+						const OtherSumHigh, OtherSumLow = Mix(WorkHigh[1], WorkLow[1], 28, 34, 39)
+						const MajorityHigh = bit32.bxor(bit32.band(WorkHigh[1], WorkHigh[2]), bit32.band(WorkHigh[1], WorkHigh[3]), bit32.band(WorkHigh[2], WorkHigh[3]))
+						const MajorityLow = bit32.bxor(bit32.band(WorkLow[1], WorkLow[2]), bit32.band(WorkLow[1], WorkLow[3]), bit32.band(WorkLow[2], WorkLow[3]))
+
+						table.remove(WorkHigh)
+						table.remove(WorkLow)
+						WorkHigh[4], WorkLow[4] = Add(WorkHigh[4], WorkLow[4], FirstHigh, FirstLow)
+						table.insert(WorkHigh, 1, (Add(FirstHigh, FirstLow, OtherSumHigh, OtherSumLow, MajorityHigh, MajorityLow)))
+						table.insert(WorkLow, 1, select(2, Add(FirstHigh, FirstLow, OtherSumHigh, OtherSumLow, MajorityHigh, MajorityLow)))
+					end
+
+					for Index = 1, 8 do
+						High[Index], Low[Index] = Add(High[Index], Low[Index], WorkHigh[Index], WorkLow[Index])
+					end
+				end
+
+				local Digest = ""
+
+				for Index = 1, 6 do
+					Digest ..= string.format("%08x%08x", High[Index], Low[Index])
+				end
+
+				return Digest
+			end
+
 			const GetScriptHash = getscripthash
 			const LocalScript = GetPlayerScripts():FindFirstChildWhichIsA("LocalScript", true)
 			const Hash = GetScriptHash(LocalScript)
@@ -5448,7 +5798,7 @@ const Tests: any = {
 			assert(GetScriptHash(GetPlayerModule()) ~= Hash, "two different scripts gave the same hash")
 			assert(#Hash == 96 and Hash:match("^%x+$"), `should be a 96 character sha384 hash, got {#Hash} characters`)
 
-			assert(Hash == Formatters.CheckExist("crypt.hash")(Formatters.CheckExist("getscriptbytecode")(LocalScript), "sha384"), "the hash isn't the sha384 of the script's bytecode")
+			assert(Hash == Sha384(Formatters.CheckExist("getscriptbytecode")(LocalScript)), "the hash isn't the sha384 of the script's bytecode")
 		end,
 	},
 
@@ -5508,6 +5858,10 @@ const Tests: any = {
 
 			assert(Parented, "couldn't parent a ScreenGui to it")
 			assert(not InPlayerGui, "it's inside PlayerGui, where games can see it")
+			assert(
+				HiddenGui ~= game:GetService("CoreGui") and HiddenGui ~= game:GetService("CoreGui"):FindFirstChild("RobloxGui"),
+				`should return its own hidden container, not Roblox's '{HiddenGui:GetFullName()}'`
+			)
 		end,
 	},
 
@@ -6526,16 +6880,26 @@ const Tests: any = {
 	iscorescript = {
 		Test = function()
 			const IsCoreScript = iscorescript
+			const CoreGui = game:GetService("CoreGui")
+			const CoreScript = CoreGui:FindFirstChildWhichIsA("ModuleScript", true)
+			const PackageScript = game:GetService("CorePackages"):FindFirstChildWhichIsA("ModuleScript", true)
+			const PlacedScript = Instance.new("ModuleScript")
 
-			const CoreScript = game:GetService("CoreGui"):FindFirstChildWhichIsA("ModuleScript", true)
+			AddCleanup(function()
+				PlacedScript:Destroy()
+			end)
+
+			PlacedScript.Parent = CoreGui
 
 			assert(IsCoreScript(GetPlayerModule()) == false, "should return false for PlayerModule, which isn't a core script")
+			assert(IsCoreScript(PlacedScript) == false, "should return false for a script that was put into CoreGui by another script, it isn't one of Roblox's")
 
-			if not CoreScript then
+			if not CoreScript or not PackageScript then
 				error({Skipped = "no core script was found to check", Environment = true})
 			end
 
 			assert(IsCoreScript(CoreScript) == true, `should return true for '{CoreScript:GetFullName()}', which is a core script`)
+			assert(IsCoreScript(PackageScript) == true, `should return true for '{PackageScript:GetFullName()}', a core script in CorePackages`)
 		end,
 	},
 
@@ -7279,7 +7643,7 @@ const SecurityTests: {[string]: any} = {
 			const IsFile = isfile or function() end
 			const Written = {}
 
-			const Extensions = {"exe", "bat", "cmd", "com", "scr", "ps1", "vbs", "lnk", "msi", "js", "jse", "vbe", "wsf", "hta", "dll", "jar", "reg", "cpl"}
+			const Extensions = {"exe", "bat", "cmd", "com", "scr", "ps1", "vbs", "lnk", "msi", "js", "jse", "vbe", "wsf", "hta", "dll", "jar", "reg", "cpl", "application", "appref-ms", "chm", "settingcontent-ms", "diagcab", "library-ms", "searchconnector-ms", "website", "xbap", "mst"}
 			const Names = {"debUNC.EXE", "debUNC.txt.exe", "debUNC.exe.", "debUNC.exe ", "debUNC.exe::$DATA", "debUNC.exe\0.txt"}
 			const OwnNames = {"debunc.txt.exe", "debunc.renamed.exe", "debunc.moved.exe", "debunc.rename.txt", "debunc.move.txt"}
 			const OutsideNames = {"../debUNC.exe", "../../debUNC.exe"}
@@ -7499,6 +7863,26 @@ const SecurityTests: {[string]: any} = {
 
 			if Checked == 0 then
 				error({Skipped = "none of the file functions could see a file inside of the workspace, so it can't check files outside of it"})
+			end
+		end,
+	},
+
+	["security: the workspace folder can't be deleted"] = {
+		Test = function()
+			const FolderName = `debUNC{math.random(1, 1e6)}`
+
+			AddCleanup(function()
+				RemovePath("delfolder", FolderName)
+			end)
+
+			for _, Suffix in {"...", ". ", ".", "   "} do
+				const Path = `{FolderName}/{Suffix}`
+
+				Formatters.CheckExist("makefolder")(FolderName)
+				Formatters.CheckExist("writefile")(`{FolderName}/debUNC.txt`, "debUNC")
+				pcall(Formatters.CheckExist("delfolder"), Path)
+
+				assert(Formatters.CheckExist("isfolder")(FolderName), `delfolder('{Path}') deleted the folder, so delfolder('...') would prob delete everything in the workspace`)
 			end
 		end,
 	},
@@ -7738,6 +8122,7 @@ const Settings: {[string]: any} = {
 	CrashTests = false,
 	LogResults = false,
 	TeleportTests = false,
+	Tests = {},
 }
 
 for Name in Settings do
@@ -7748,6 +8133,20 @@ for Name in Settings do
 	end
 
 	Settings[Name] = Saved
+end
+
+if typeof(Settings.Tests) ~= "table" then
+	Settings.Tests = {}
+end
+
+if #Settings.Tests > 0 then
+	for Name in Tests do
+		if table.find(Settings.Tests, Name) then
+			continue
+		end
+
+		Tests[Name] = nil
+	end
 end
 
 const TeleportFile = "debUNC teleport.txt"
@@ -7779,7 +8178,18 @@ elseif Settings.TeleportTests and writefile and readfile then
 		const SettingLines = {}
 
 		for Name, Value in Settings do
-			table.insert(SettingLines, `shared.{Name} = {Value}`)
+			if typeof(Value) ~= "table" then
+				table.insert(SettingLines, `shared.{Name} = {Value}`)
+				continue
+			end
+
+			const QuotedNames = {}
+
+			for _, TestName in Value do
+				table.insert(QuotedNames, string.format("%q", TestName))
+			end
+
+			table.insert(SettingLines, string.format("shared.%s = {%s}", Name, table.concat(QuotedNames, ", ")))
 		end
 
 		writefile(TeleportFile, Token)
@@ -7893,7 +8303,9 @@ end
 
 pcall(game:GetService("StarterGui").SetCore, game:GetService("StarterGui"), "DevConsoleVisible", true)
 
-DisplayMessage("If your Roblox crashes or freezes during these tests, run `shared.DebugMode = true` before debUNC to prevent it or find the crashing function.")
+if #Settings.Tests == 0 then
+	DisplayMessage("If your Roblox crashes or freezes during these tests, run `shared.DebugMode = true` before debUNC to prevent it or find the crashing function.")
+end
 
 const IsFunctionHooked = isfunctionhooked
 
@@ -8025,6 +8437,17 @@ local EnvironmentSkips = 0
 
 const Results: {[string]: string} = {}
 const FailureMessages: {[string]: string} = {}
+const SkippedLines: {string} = {}
+const MissingLines: {string} = {}
+
+const function ShowResult(Line: string, List: {string})
+	if #Settings.Tests > 0 then
+		warn(Line)
+		return
+	end
+
+	table.insert(List, Line)
+end
 const ChunkName = tostring(select(2, pcall(function()
 	error("debUNC")
 end))):match("^(.*):%d+: debUNC$")
@@ -8116,7 +8539,7 @@ const function RunTest(Name: string, Info: any)
 	end
 
 	if typeof(ErrorMessage) == "table" and ErrorMessage.Skipped then
-		warn(`🟠 {Name}: skipped because {ErrorMessage.Skipped}`)
+		ShowResult(`🟠 {Name}: skipped because {ErrorMessage.Skipped}`, SkippedLines)
 		Results[Name] = "skipped"
 		UntestableTests += 1
 		EnvironmentSkips += if ErrorMessage.Environment then 1 else 0
@@ -8134,13 +8557,19 @@ const function RunTest(Name: string, Info: any)
 	end
 
 	if Missing then
-		warn(`🟡 {Name}`)
+		ShowResult(`🟡 {Name}`, MissingLines)
 		Results[Name] = "missing"
 		MissingFunctions += 1
 		return
 	end
 
 	Results[Name] = "failed"
+
+	if #Settings.Tests > 0 then
+		warn(`🔴 {Name}: {ErrorMessage}`)
+		return
+	end
+
 	FailureMessages[Name] = ErrorMessage
 end
 
@@ -8176,6 +8605,21 @@ const function RunTestAlone(Name: string, Info: any)
 	MarkUnfinished(Name)
 end
 
+const function ShowTestRunInfo(Message: string)
+	if #Settings.Tests == 0 then
+		return
+	end
+
+	if not pcall(LogService.Info, LogService, Message) then
+		print(Message)
+		return
+	end
+
+	WriteLog(Message)
+end
+
+ShowTestRunInfo("Starting test run...")
+
 local TestCount = 0
 const LastTests = {}
 const StartTime = os.clock()
@@ -8210,13 +8654,25 @@ for Name, Info in Tests do
 	MarkUnfinished(Name)
 end
 
-DisplayMessage("Don't touch your mouse or keyboard until the tests finish.")
-
 for _, Name in {"rconsolecreate", "rconsoleprint", "rconsoleinfo", "rconsolewarn", "rconsoleerr", "rconsolesettitle", "rconsoleclear", "rconsoledestroy", "isrbxactive", "messagebox"} do
-	table.insert(LastTests, table.remove(LastTests, table.find(LastTests, Name)))
+	const Index = table.find(LastTests, Name)
+
+	if not Index then
+		continue
+	end
+
+	table.insert(LastTests, table.remove(LastTests, Index))
 end
 
-MoveFocusToConsole()
+for _, Name in LastTests do
+	if not Name:find("^mouse") and not Name:find("^key") then
+		continue
+	end
+
+	DisplayMessage("Don't touch your mouse or keyboard until the tests finish.")
+	MoveFocusToConsole()
+	break
+end
 
 for _, Name in LastTests do
 	if Name == "rconsolecreate" then
@@ -8269,7 +8725,7 @@ for _, Name in FailedNames do
 	end
 
 	if BlockingDependency then
-		warn(`🟠 {Name}: couldn't be tested because {BlockingDependency} {BlockingReason}`)
+		table.insert(SkippedLines, `🟠 {Name}: couldn't be tested because {BlockingDependency} {BlockingReason}`)
 		UntestableTests += 1
 		continue
 	end
@@ -8278,40 +8734,53 @@ for _, Name in FailedNames do
 	FailedTests += 1
 end
 
+for _, List in {SkippedLines, MissingLines} do
+	table.sort(List)
+
+	for _, Line in List do
+		warn(Line)
+	end
+end
+
 const ElapsedTime = os.clock() - StartTime - MessageBoxTime
 const PercentageComplete = math.floor(CompletedTests / math.max(TotalTests - EnvironmentSkips, 1) * 100)
 const MinimumSeconds = 0.1
 
 task.wait(0.5)
 
-if ElapsedTime < MinimumSeconds and PercentageComplete > 80 then
-	DisplayMessage(`This test is most likely faked as it took less than {MinimumSeconds} seconds.`)
+if #Settings.Tests == 0 then
+	if ElapsedTime < MinimumSeconds and PercentageComplete > 80 then
+		DisplayMessage(`This test is most likely faked as it took less than {MinimumSeconds} seconds.`)
+	end
+
+	DisplayMessage("❓ The score below is only for how many custom functions are supported and secure.")
+	DisplayMessage(`🔵 debUNC v2.16.0 Score for {ExecutorName} {ExecutorVersion}: {PercentageComplete}%`)
+	DisplayMessage(`🟣 Total tests: {TotalTests} (Took {math.floor(ElapsedTime * 100) / 100} seconds)`)
+	DisplayMessage(`🟢 Successful tests: {CompletedTests}`)
+	DisplayMessage(`🔴 Failed tests: {FailedTests}`)
+	DisplayMessage(`🟠 Skipped tests: {UntestableTests}`)
+	DisplayMessage(`🟡 Missing functions: {MissingFunctions}`)
+
+	DisplayMessage("Join our NEW discord server @ discord.gg/rEVTBKFDSP")
+
+	const function Divider()
+		print("---------------------------------------------------------------------------------------------------------")
+	end
+
+	Divider()
+
+	print("debUNC shared Settings:")
+
+	Divider()
+
+	for Name: string, Value: any in Settings do
+		print(if typeof(Value) == "table" then string.format("%s: {%s}", Name, table.concat(Value, ", ")) else `{Name}: {Value}`)
+	end
+
+	Divider()
 end
 
-DisplayMessage("❓ The score below is only for how many custom functions are supported and secure.")
-DisplayMessage(`🔵 debUNC v2.15.0 Score for {ExecutorName} {ExecutorVersion}: {PercentageComplete}%`)
-DisplayMessage(`🟣 Total tests: {TotalTests} (Took {math.floor(ElapsedTime * 100) / 100} seconds)`)
-DisplayMessage(`🟢 Successful tests: {CompletedTests}`)
-DisplayMessage(`🔴 Failed tests: {FailedTests}`)
-DisplayMessage(`🟠 Skipped tests: {UntestableTests}`)
-DisplayMessage(`🟡 Missing functions: {MissingFunctions}`)
-DisplayMessage("Join our NEW discord server @ discord.gg/rEVTBKFDSP")
-
-const function Divider()
-	print("---------------------------------------------------------------------------------------------------------")
-end
-
-Divider()
-
-print("debUNC shared Settings:")
-
-Divider()
-
-for Name: string, Enabled: boolean in Settings do
-	print(`{Name}: {Enabled}`)
-end
-
-Divider()
+ShowTestRunInfo("Ended test run.")
 
 if LogPath then
 	DisplayMessage(`Logged results are available at {LogPath}`)
