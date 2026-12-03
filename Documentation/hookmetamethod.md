@@ -1,4 +1,4 @@
-# hookmetamethod: (Object: userdata | table, Metamethod: string, Hook: (...any) -> ...any) -> (...any) -> ...any
+# hookmetamethod: (Object: userdata | table, Metamethod: string, Hook: (...any) -> ...any) -> ((...any) -> ...any, string)
 Replaces a metamethod, and returns a function that still runs the original.
 ```lua
 local Original
@@ -20,6 +20,7 @@ end)
 | Type&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | Description&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; |
 | :-------- | :------- |
 | (...any) -> ...any | A function that runs the original. Give it the same values you'd give the original. |
+| [string](https://create.roblox.com/docs/luau/strings) | A GUID that [restorefunction](restorefunction.md) can use to remove only this hook. |
 # Test requirements
 To pass the hookmetamethod test, the function must:
 - Return the original metamethod function.

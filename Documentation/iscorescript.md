@@ -4,7 +4,7 @@
 >
 > This function is not widely implemented by executors, so scripts should implement proper handling in the case of an executor being unable to use this.
 
-Returns whether or not a script is one of Roblox's core scripts.
+Returns whether or not a script is one of Roblox's own core scripts in CoreGui or CorePackages. Scripts Roblox adds to every game, like the PlayerModule, and scripts put into CoreGui by anything else don't count.
 ```lua
 print(iscorescript(game.Players.LocalPlayer.PlayerScripts.PlayerModule)) --> false
 ```
@@ -24,3 +24,5 @@ print(iscorescript(game.Players.LocalPlayer.PlayerScripts.PlayerModule)) --> fal
 To pass the iscorescript test, the function must:
 - Return `false` for the PlayerModule, which isn't a core script.
 - Return `true` for a ModuleScript in CoreGui.
+- Return `true` for a ModuleScript in CorePackages.
+- Return `false` for a new ModuleScript that a script parents into CoreGui.

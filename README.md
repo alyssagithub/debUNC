@@ -15,5 +15,15 @@ reasons why i made this:
 ```lua
 loadstring(game:HttpGet("https://github.com/alyssagithub/debUNC/raw/main/debUNC.luau"))()
 ```
+# Settings
+```lua
+shared.LogResults = true
+loadstring(game:HttpGet("https://github.com/alyssagithub/debUNC/raw/main/debUNC.luau"))()
+```
+- `shared.DebugMode = true`: runs every test one at a time so you can find the function that crashes or freezes your roblox
+- `shared.CrashTests = true`: runs tests that crash certain executors
+- `shared.LogResults = true`: saves the results to a file in your workspace's debUNC logs folder
+- `shared.TeleportTests = true`: rejoins the game first to test queueonteleport and clearqueueonteleport, then runs debUNC again
+- `shared.Tests = {"getgenv", "debug.getconstant"}`: only runs the tests in the list, using the same names debUNC shows in its results
 # Confirmed results
 executor scores/results have been moved to our discord server

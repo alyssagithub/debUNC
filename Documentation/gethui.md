@@ -19,3 +19,4 @@ ScreenGui.Parent = gethui()
 To pass the gethui test, the function must:
 - Return a container a ScreenGui can be parented to.
 - Return a container that isn't inside `PlayerGui`, where games can see it.
+- Return its own hidden container, not Roblox's `CoreGui` or `CoreGui.RobloxGui`.

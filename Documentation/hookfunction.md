@@ -1,4 +1,4 @@
-# hookfunction: (Function: function, Hook: (...any) -> ...any) -> (...any) -> ...any
+# hookfunction: (Function: function, Hook: (...any) -> ...any) -> ((...any) -> ...any, string)
 Replaces a function with another function, and returns a function that still runs the original.
 ```lua
 local function Greet()
@@ -31,6 +31,7 @@ print(Original()) --> Hello
 | Type&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | Description&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; |
 | :-------- | :------- |
 | (...any) -> ...any | A function that runs the original. Give it the same values you'd give the original. |
+| [string](https://create.roblox.com/docs/luau/strings) | A GUID that [restorefunction](restorefunction.md) can use to remove only this hook. |
 # Test requirements
 To pass the hookfunction test, the function must:
 - Return a function that gives the original result.
