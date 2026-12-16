@@ -1,4 +1,4 @@
-# filtergc: (Type: string, Options: {Keys: {any}?, Values: {any}?, KeyValuePairs: {[any]: any}?, Metatable: table?, Name: string?, IgnoreExecutor: boolean?, IsCClosure: boolean?, ProtoCount: number?, ParameterCount: number?, IsVariadic: boolean?, Typeof: string?, HasMetatable: boolean?, MetatableKeys: {any}?, Constants: {any}?, Upvalues: {any}?, Hash: string?, KeyTypes: {[any]: string}?, Script: LuaSourceContainer?}, ReturnOne: boolean?) -> {any} | any
+# filtergc: (Type: string, Options: {Keys: {any}?, Values: {any}?, KeyValuePairs: {[any]: any}?, Metatable: table?, Name: string?, IgnoreExecutor: boolean?, IsCClosure: boolean?, ProtoCount: number?, ParameterCount: number?, IsVariadic: boolean?, Typeof: string?, HasMetatable: boolean?, MetatableKeys: {any}?, Constants: {any}?, Upvalues: {any}?, ConstantCount: number?, UpvalueCount: number?, Hash: string?, KeyTypes: {[any]: string}?, Script: LuaSourceContainer?}, ReturnOne: boolean?) -> {any} | any
 Searches the garbage collector for functions, tables, threads or userdata that match the given options.
 ```lua
 local Marker = {Secret = true}
@@ -12,7 +12,7 @@ print(filtergc("table", {Keys = {"Secret"}}, true) == Marker) --> true
 | Parameter&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | Description&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; |
 | :-------- | :------- |
 | Type: [string](https://create.roblox.com/docs/luau/strings) | Either table, function, thread or userdata. |
-| Options: <pre>{<br>&nbsp;&nbsp;&nbsp;&nbsp;Keys: {any}?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Values: {any}?,<br>&nbsp;&nbsp;&nbsp;&nbsp;KeyValuePairs: {[any]: any}?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Metatable: table?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Name: string?,<br>&nbsp;&nbsp;&nbsp;&nbsp;IgnoreExecutor: boolean?,<br>&nbsp;&nbsp;&nbsp;&nbsp;IsCClosure: boolean?,<br>&nbsp;&nbsp;&nbsp;&nbsp;ProtoCount: number?,<br>&nbsp;&nbsp;&nbsp;&nbsp;ParameterCount: number?,<br>&nbsp;&nbsp;&nbsp;&nbsp;IsVariadic: boolean?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Typeof: string?,<br>&nbsp;&nbsp;&nbsp;&nbsp;HasMetatable: boolean?,<br>&nbsp;&nbsp;&nbsp;&nbsp;MetatableKeys: {any}?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Constants: {any}?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Upvalues: {any}?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Hash: string?,<br>&nbsp;&nbsp;&nbsp;&nbsp;KeyTypes: {[any]: string}?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Script: LuaSourceContainer?,<br>}</pre> | What to search for, such as Keys or Name. |
+| Options: <pre>{<br>&nbsp;&nbsp;&nbsp;&nbsp;Keys: {any}?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Values: {any}?,<br>&nbsp;&nbsp;&nbsp;&nbsp;KeyValuePairs: {[any]: any}?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Metatable: table?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Name: string?,<br>&nbsp;&nbsp;&nbsp;&nbsp;IgnoreExecutor: boolean?,<br>&nbsp;&nbsp;&nbsp;&nbsp;IsCClosure: boolean?,<br>&nbsp;&nbsp;&nbsp;&nbsp;ProtoCount: number?,<br>&nbsp;&nbsp;&nbsp;&nbsp;ParameterCount: number?,<br>&nbsp;&nbsp;&nbsp;&nbsp;IsVariadic: boolean?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Typeof: string?,<br>&nbsp;&nbsp;&nbsp;&nbsp;HasMetatable: boolean?,<br>&nbsp;&nbsp;&nbsp;&nbsp;MetatableKeys: {any}?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Constants: {any}?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Upvalues: {any}?,<br>&nbsp;&nbsp;&nbsp;&nbsp;ConstantCount: number?,<br>&nbsp;&nbsp;&nbsp;&nbsp;UpvalueCount: number?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Hash: string?,<br>&nbsp;&nbsp;&nbsp;&nbsp;KeyTypes: {[any]: string}?,<br>&nbsp;&nbsp;&nbsp;&nbsp;Script: LuaSourceContainer?,<br>}</pre> | What to search for, such as Keys or Name. |
 | ReturnOne: [boolean?](https://create.roblox.com/docs/luau/booleans) | Whether to return the first match only. |
 # Returns
 | Type&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | Description&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; |
@@ -29,6 +29,8 @@ print(filtergc("table", {Keys = {"Secret"}}, true) == Marker) --> true
 | Name: [string?](https://create.roblox.com/docs/luau/strings) | For functions, the name of the function. |
 | Constants: [table?](https://create.roblox.com/docs/luau/tables) | For functions, constants that the function has to have, as returned by [debug.getconstants](debug/getconstants.md). |
 | Upvalues: [table?](https://create.roblox.com/docs/luau/tables) | For functions, upvalues that the function has to have, as returned by [debug.getupvalues](debug/getupvalues.md). |
+| ConstantCount: [number?](https://create.roblox.com/docs/luau/numbers) | For functions, how many constants the function has, counting every kind including nil, tables and functions. |
+| UpvalueCount: [number?](https://create.roblox.com/docs/luau/numbers) | For functions, how many upvalues the function has. |
 | Hash: [string?](https://create.roblox.com/docs/luau/strings) | For functions, the function's [getfunctionhash](getfunctionhash.md). |
 | Script: [LuaSourceContainer?](https://create.roblox.com/docs/reference/engine/classes/LuaSourceContainer) | For functions, the script the function comes from. |
 | IgnoreExecutor: [boolean?](https://create.roblox.com/docs/luau/booleans) | For functions and threads, whether to skip ones made by the executor. They're skipped unless this is false. |
@@ -60,4 +62,6 @@ To pass the filtergc test, the function must:
 - Find a function by its [getfunctionhash](getfunctionhash.md) with `Hash`.
 - Find a table by the types of its keys' values with `KeyTypes`.
 - Find a game script's function by the script it comes from with `Script`.
-- Leave out what doesn't fit `Constants`, `Upvalues`, `Hash`, `KeyTypes` or `Script`, instead of ignoring them.
+- Find a function by its number of constants with `ConstantCount`.
+- Find a function by its number of upvalues with `UpvalueCount`.
+- Leave out what doesn't fit `Constants`, `Upvalues`, `ConstantCount`, `UpvalueCount`, `Hash`, `KeyTypes` or `Script`, instead of ignoring them.

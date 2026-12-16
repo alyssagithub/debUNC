@@ -25,3 +25,4 @@ print(debug.getconstant(Greet, 3)) --> Hello world!
 # Test requirements
 To pass the debug.getconstant test, the function must:
 - Return the string constant at the index where [debug.getconstants](getconstants.md) lists it.
+- Error when the index is out of range.

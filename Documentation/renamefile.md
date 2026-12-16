@@ -1,22 +1,24 @@
-# renamefile: (Path: string, NewPath: string) -> ()
+# renamefile: (Path: string, NewName: string) -> ()
 > [!NOTE]
 > **Niche**
 >
 > This function is not widely implemented by executors, so scripts should implement proper handling in the case of an executor being unable to use this.
 
-Renames a file or folder in the workspace folder. It replaces anything already at the new path.
+Renames a file or folder in the workspace folder, keeping it in the same folder. Use [movefile](movefile.md) to move it somewhere else.
 ```lua
-writefile("Log.txt", "Hello world!")
-renamefile("Log.txt", "Old Log.txt")
-print(isfile("Old Log.txt")) --> true
+makefolder("Logs")
+writefile("Logs/Log.txt", "Hello world!")
+renamefile("Logs/Log.txt", "Old Log.txt")
+print(isfile("Logs/Old Log.txt")) --> true
 ```
 # Parameters
 | Parameter&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; | Description&emsp;&emsp;&emsp;&emsp;&emsp;&emsp; |
 | :-------- | :------- |
 | Path: [string](https://create.roblox.com/docs/luau/strings) | The current path. |
-| NewPath: [string](https://create.roblox.com/docs/luau/strings) | The new path. |
+| NewName: [string](https://create.roblox.com/docs/luau/strings) | The new name, not a path. |
 
 # Test requirements
 To pass the renamefile test, the function must:
-- Remove the file at the old path.
-- Keep the file's text at the new path.
+- Rename the file inside the folder it's already in.
+- Remove the file with the old name.
+- Keep the file's text.

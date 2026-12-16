@@ -24,4 +24,5 @@ To pass the loadstring test, the function must:
 - Include the chunk name in the compile error.
 - Let the compiled code use globals like `game`.
 - Work with `setfenv`, so the compiled code reads globals from the environment it's given.
-- Compile current Luau syntax, like type aliases, generics, `continue`, `+=`, `//`, if-expressions and string interpolation.
+- Compile current Luau syntax, like type aliases, generics, `continue`, `+=`, `//`, if-expressions, string interpolation, `const`, `if const`, `if local`, `while const` and `while local`.
+- Let the compiled code replace functions like `math.abs` through `getfenv`.

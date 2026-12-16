@@ -25,4 +25,4 @@ To pass the iscorescript test, the function must:
 - Return `false` for the PlayerModule, which isn't a core script.
 - Return `true` for a ModuleScript in CoreGui.
 - Return `true` for a ModuleScript in CorePackages.
-- Return `false` for a new ModuleScript that a script parents into CoreGui.
+- Return `false` for a copy of the PlayerModule that a script parents into CoreGui.

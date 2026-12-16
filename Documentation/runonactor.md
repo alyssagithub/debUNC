@@ -23,3 +23,6 @@ To pass the runonactor test, the function must:
 - Run the code on the actor's own thread, so [getactorfromthread](getactorfromthread.md) returns the actor or `task.desynchronize` works there.
 - Give the code access to executor functions like [getgenv](getgenv.md) and [hookfunction](hookfunction.md).
 - Run the code as executor code, so [checkcaller](checkcaller.md) returns `true`.
+- Pass instances so they're the same instance inside the actor.
+- Pass tables as a copy, keeping the nested tables and instances inside them.
+- Pass a table that contains itself. This is only checked when `shared.CrashTests` is `true`.

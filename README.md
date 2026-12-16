@@ -25,5 +25,16 @@ loadstring(game:HttpGet("https://github.com/alyssagithub/debUNC/raw/main/debUNC.
 - `shared.LogResults = true`: saves the results to a file in your workspace's debUNC logs folder
 - `shared.TeleportTests = true`: rejoins the game first to test queueonteleport and clearqueueonteleport, then runs debUNC again
 - `shared.Tests = {"getgenv", "debug.getconstant"}`: only runs the tests in the list, using the same names debUNC shows in its results
+- `shared.SkipTests = {"messagebox"}`: skips the tests in the list
+- `shared.CustomTests = {mytest = function() assert(myfunction() == 1) end}`: runs your own tests with the others, a test fails if its function errors, and they don't count toward the score
+
+When debUNC finishes, the results are in `shared.debUNCResults` so your own scripts can read them
+```lua
+print(shared.debUNCResults.Score)
+
+for Name, Test in shared.debUNCResults.Tests do
+    print(Name, Test.Result, Test.Message, Test.Seconds, Test.Custom)
+end
+```
 # Confirmed results
 executor scores/results have been moved to our discord server

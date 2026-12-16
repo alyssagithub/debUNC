@@ -19,4 +19,5 @@ print(typeof(getscriptthread(Script))) --> thread
 # Test requirements
 To pass the getscriptthread test, the function must:
 - Return a thread for a running LocalScript.
+- Return the main thread of the Animate script, not one that already finished.
 - Return a thread that [getscriptfromthread](getscriptfromthread.md) maps back to that LocalScript.

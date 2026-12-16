@@ -27,3 +27,4 @@ print(debug.getupvalue(Greet, 1) == Value) --> true
 # Test requirements
 To pass the debug.getupvalue test, the function must:
 - Return the upvalue at the given index, in the order the function uses them.
+- Error when the index is out of range.
