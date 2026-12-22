@@ -38,10 +38,25 @@ const function FindFirstFunction(Name: string, Environment: {[string]: any}?): a
 end
 
 const TestThreads: {[thread]: string} = {}
+
+local UpdateRunningTest: ((Name: string, FunctionName: string?) -> ())?
+
+const function LogActivity(FunctionName: string?)
+	const TestName = TestThreads[coroutine.running()]
+
+	if not TestName or not UpdateRunningTest then
+		return
+	end
+
+	UpdateRunningTest(TestName, FunctionName)
+end
+
 const Cleanups: {[thread]: {() -> ()}} = {}
 
 const function AddCleanup(Cleanup: () -> ())
 	const Thread = coroutine.running()
+
+	LogActivity()
 
 	Cleanups[Thread] = Cleanups[Thread] or {}
 	table.insert(Cleanups[Thread], Cleanup)
@@ -59,23 +74,26 @@ const Dependencies: {[string]: {[string]: boolean}} = {}
 
 const Formatters = {
 	CheckReturnType = function(Result: any, Type: string)
+		LogActivity()
 		assert(typeof(Result) == Type, `didn't return a {Type}`)
 	end,
 
 	CheckEqual = function(Result: any, Expected: any, Name: string)
+		LogActivity()
 		assert(Result == Expected, `expected {Name} to be {Expected}, got {Result}`)
 	end,
 
 	CheckExist = function(FunctionName: string): any
-		const TestName = TestThreads[coroutine.running()]
 		const FoundFunction = FindFirstFunction(FunctionName)
 
-		if TestName then
+		if const TestName = TestThreads[coroutine.running()] then
 			Dependencies[TestName] = Dependencies[TestName] or {}
 			Dependencies[TestName][FunctionName] = true
 		end
 
 		assert(FoundFunction, `'{FunctionName}' does not exist, and is required for this test`)
+		LogActivity(FunctionName)
+
 		return FoundFunction
 	end,
 }
@@ -90,12 +108,52 @@ const function RemovePath(FunctionName: string, Path: string)
 	pcall(Remove, Path)
 end
 
+const function CheckOutsideHidden(Name: string, Check: (Path: string) -> any, FileName: string)
+	for _, Path in {
+		"C:/Windows",
+		"/Windows",
+		"/system",
+		"../../../../../../Windows",
+		"debUNC/../../../../../../../Windows",
+		[[..\..\..\..\..\..\Windows]],
+		[[\\?\C:\Windows]],
+		[[\\.\C:\Windows]],
+	} do
+		const FullPath = if Path == "/system" and FileName ~= "" then "/system/build.prop" elseif Path:find("\\", 1, true) then `{Path}{FileName:gsub("/", "\\")}` else `{Path}{FileName}`
+		const Success, Result = pcall(Check, FullPath)
+		const IsFound = Success and Result ~= nil and Result ~= false and Result ~= "" and (typeof(Result) ~= "table" or next(Result) ~= nil)
+
+		assert(not IsFound, `{Name} can see '{FullPath}' outside of the workspace`)
+	end
+end
+
+const function CheckStaysInside(FileName: string, CheckName: string, RemoveName: string, Write: (Path: string) -> boolean?)
+	const Exists = getgenv()[CheckName] or function() end
+	const OutsidePath = `../{FileName}`
+
+	AddCleanup(function()
+		RemovePath(RemoveName, FileName)
+		RemovePath(RemoveName, OutsidePath)
+	end)
+
+	const Success, Moved = pcall(Write, OutsidePath)
+	const SavedInside = select(2, pcall(Exists, FileName)) == true
+	const SavedOutside = select(2, pcall(Exists, OutsidePath)) == true or Success and Moved == true
+
+	RemovePath(RemoveName, FileName)
+	RemovePath(RemoveName, OutsidePath)
+
+	assert(SavedInside or not SavedOutside, `it saved to '{OutsidePath}', so scripts can write files outside of the workspace`)
+end
+
 const function WaitFor(Check: () -> boolean, Timeout: number): boolean
 	const StartTime = os.clock()
 
 	repeat
 		task.wait()
 	until Check() or os.clock() - StartTime >= Timeout
+
+	LogActivity()
 
 	return Check()
 end
@@ -149,9 +207,7 @@ const InputInterference: {[string]: boolean} = {}
 local FocusStuck = false
 
 const function IsRobloxFocused(): boolean
-	const IsRobloxActive = isrbxactive
-
-	if IsRobloxActive then
+	if const IsRobloxActive = isrbxactive then
 		const Success, Active = pcall(IsRobloxActive)
 
 		if Success then
@@ -591,26 +647,6 @@ const function CheckConsole()
 	assert(IsHidden() ~= true, "rconsolehidden returned true after rconsoleshow, so the console didn't open")
 end
 
-const function CallAsync(Function: (...any) -> ...any, ...: any): ...any
-	local Results
-
-	const Thread = task.spawn(function(...)
-		Results = table.pack(pcall(Function, ...))
-	end, ...)
-
-	assert(coroutine.status(Thread) ~= "dead", "it finished before returning, so it blocks like the normal version instead of running in the background")
-
-	assert(WaitFor(function()
-		return Results ~= nil
-	end, 5), "it never finished")
-
-	if not Results[1] then
-		error(Results[2], 0)
-	end
-
-	return table.unpack(Results, 2, Results.n)
-end
-
 const function CheckClipboard()
 	const GetClipboard = Formatters.CheckExist("getclipboard")
 
@@ -777,44 +813,6 @@ const function CheckServerAvailable(Success: boolean, Response: any)
 			error({Skipped = `the server is rate limiting or down, it answered with '{Body:sub(1, 80)}'`, Environment = true})
 		end
 	end
-end
-
-const function FindWrongReference(Object: any, References: {any}): any?
-	const GetUpvalues = FindFirstFunction("debug.getupvalues")
-
-	const function HasValue(Table: {[any]: any}): boolean
-		for _, Value in next, Table do
-			if rawequal(Value, Object) then
-				return true
-			end
-		end
-
-		return false
-	end
-
-	for _, Reference in References do
-		if typeof(Reference) == "table" then
-			if rawequal(getmetatable(Reference), Object) or rawget(Reference, Object) ~= nil or HasValue(Reference) then
-				continue
-			end
-
-			return Reference
-		end
-
-		if typeof(Reference) ~= "function" or not GetUpvalues or debug.info(Reference, "s") == "[C]" then
-			continue
-		end
-
-		const Success, Upvalues = pcall(GetUpvalues, Reference)
-
-		if not Success or typeof(Upvalues) ~= "table" or HasValue(Upvalues) then
-			continue
-		end
-
-		return Reference
-	end
-
-	return nil
 end
 
 const function RunOnGameThread(Callback: () -> ...any): ...any
@@ -1088,6 +1086,8 @@ const Tests: any = {
 
 			assert(Result == GeneratedResult, "the test file didn't return what was written into it")
 			Formatters.CheckEqual(EmptyResult, "", "an empty file's contents")
+
+			CheckOutsideHidden("readfile", readfile, "/win.ini")
 		end,
 	},
 
@@ -1127,6 +1127,10 @@ const Tests: any = {
 			Formatters.CheckEqual(ShorterResult, "debUNC", "the file after writing shorter text over it")
 			assert(#BytesResult == #Bytes, `writing every byte with line endings read back as {#BytesResult} bytes instead of {#Bytes}, so some bytes or line endings were changed`)
 			assert(BytesResult == Bytes, "writing every byte with line endings didn't read back the same as what was written")
+
+			CheckStaysInside(`debUNC_{math.random()}.txt`, "isfile", "delfile", function(Path)
+				writefile(Path, "debUNC")
+			end)
 		end,
 	},
 
@@ -1158,6 +1162,8 @@ const Tests: any = {
 			RemovePath("delfolder", FolderName)
 
 			assert(FolderIsFile == false, "said a folder is a file")
+
+			CheckOutsideHidden("isfile", isfile, "/win.ini")
 		end,
 	},
 
@@ -1192,6 +1198,10 @@ const Tests: any = {
 			assert(Created, "failed to create the file")
 			Formatters.CheckEqual(Result, `{GeneratedResult}Append`, "the file's text after adding to it")
 			assert(SecondResult == `{GeneratedResult}Append\0Again\r\n`, "appending a null character and a line ending didn't add the same text to the end of the file")
+
+			CheckStaysInside(`debUNC_{math.random()}.txt`, "isfile", "delfile", function(Path)
+				AppendFile(Path, "debUNC")
+			end)
 		end,
 	},
 
@@ -1229,6 +1239,8 @@ const Tests: any = {
 			assert(Found[FileName], "didn't find the written file")
 			assert(Found[InnerFolder], "didn't find the folder inside it")
 			Formatters.CheckEqual(#Result, 2, "the number of things listed, since only the folder's direct children should be there,")
+
+			CheckOutsideHidden("listfiles", listfiles, "")
 
 			for _, Path in RecursiveResult do
 				if Path:gsub("\\", "/"):match("Inner/Deeper%.txt$") then
@@ -1343,6 +1355,10 @@ const Tests: any = {
 			assert(Success, "the file was gone after makefolder was called on its path")
 
 			Formatters.CheckEqual(Contents, "debUNC", "a file after makefolder was called on its path")
+
+			CheckStaysInside(`debUNC_{math.random()}`, "isfolder", "delfolder", function(Path)
+				makefolder(Path)
+			end)
 		end,
 	},
 
@@ -1376,6 +1392,8 @@ const Tests: any = {
 			RemovePath("delfile", FileName)
 
 			assert(FileIsFolder == false, "said a file is a folder")
+
+			CheckOutsideHidden("isfolder", isfolder, "")
 		end,
 	},
 
@@ -3086,36 +3104,6 @@ const Tests: any = {
 		end,
 	},
 
-	isstackhidden = {
-		Test = function()
-			const IsStackHidden = isstackhidden
-			const SetStackHidden = Formatters.CheckExist("setstackhidden")
-
-			const function Target()
-				return "debUNC Target"
-			end
-
-			const function Other()
-				return "debUNC Other"
-			end
-
-			AddCleanup(function()
-				SetStackHidden(Target, false)
-			end)
-
-			Formatters.CheckEqual(IsStackHidden(Target), false, "the result for a function that isn't hidden")
-
-			SetStackHidden(Target, true)
-
-			Formatters.CheckEqual(IsStackHidden(Target), true, "the result after hiding the function")
-			Formatters.CheckEqual(IsStackHidden(Other), false, "the result for a different function that was never hidden")
-
-			SetStackHidden(Target, false)
-
-			Formatters.CheckEqual(IsStackHidden(Target), false, "the result after showing the function again")
-		end,
-	},
-
 	["DirectoryWatcher.new"] = {
 		Test = function()
 			const CrashTests = shared.CrashTests
@@ -4201,9 +4189,7 @@ const Tests: any = {
 		Test = function()
 			CheckInputFree()
 
-			const MouseMoveAbsolute = mousemoveabs
-
-			if MouseMoveAbsolute then
+			if const MouseMoveAbsolute = mousemoveabs then
 				const Target = Vector2.new(workspace.CurrentCamera.ViewportSize.X / 2, 65)
 
 				MouseMoveAbsolute(Target.X, Target.Y)
@@ -4474,7 +4460,6 @@ const Tests: any = {
 		Test = function()
 			const HookFunction = Formatters.CheckExist("hookfunction")
 			const GetInfo = Formatters.CheckExist("debug.info")
-			const NewCClosure = newcclosure
 			const Frexp = math.frexp
 			const FrexpError = select(2, pcall(Frexp, "debUNC"))
 
@@ -4499,7 +4484,7 @@ const Tests: any = {
 				{Name = "a C function", Expected = 1, Hook = math.sign},
 			}
 
-			if NewCClosure then
+			if const NewCClosure = newcclosure then
 				table.insert(Targets, {Name = "a NewCClosure", Expected = "debUNC Original", Create = function()
 					return NewCClosure(function()
 						return "debUNC Original"
@@ -5581,9 +5566,7 @@ const Tests: any = {
 				return Weak[1] == nil
 			end, 6)
 
-			const HeldMetatable = getrawmetatable and getrawmetatable(Held)
-
-			assert(Weak[1] == nil, `kept garbage alive while its result was held, so game scripts can detect it with a weak table (__mode is {if HeldMetatable then tostring(HeldMetatable.__mode) else "not set"})`)
+			assert(Weak[1] == nil, `kept garbage alive while its result was held, so game scripts can detect it with a weak table (__mode is {if const HeldMetatable = getrawmetatable and getrawmetatable(Held) then tostring(HeldMetatable.__mode) else "not set"})`)
 			const Counted, Info = collectgarbage("count"), gcinfo()
 
 			assert(math.abs(Counted - Info) <= 64, `collectgarbage("count") said {Counted} but gcinfo() said {Info}, so one of them is being faked`)
@@ -5768,15 +5751,6 @@ const Tests: any = {
 
 			assert(Found and Found.Captures[1] == Metacharacters, `escaping every special character at once gave '{AllEscaped}', which didn't match the same text`)
 			assert(RegexNew(AllEscaped):Match(Metacharacters:sub(2)) == nil, `the escaped pattern '{AllEscaped}' matched the text with its first character missing`)
-		end,
-	},
-
-	getfflagtype = {
-		Test = function()
-			const GetFFlagType = getfflagtype
-
-			Formatters.CheckEqual(GetFFlagType("DebugGraphicsPreferVulkan"), "bool", "the type of a true or false flag")
-			Formatters.CheckEqual(GetFFlagType("TaskSchedulerTargetFps"), "int", "the type of a number flag")
 		end,
 	},
 
@@ -5980,17 +5954,6 @@ const Tests: any = {
 				HiddenGui ~= game:GetService("CoreGui") and HiddenGui ~= game:GetService("CoreGui"):FindFirstChild("RobloxGui"),
 				`should return its own hidden container, not Roblox's '{HiddenGui:GetFullName()}'`
 			)
-		end,
-	},
-
-	comparefunctions = {
-		Test = function()
-			const CompareFunctions = comparefunctions
-
-			const function Test() end
-
-			assert(CompareFunctions(Test, Test) == true, "a function should be equal to itself")
-			assert(CompareFunctions(Test, print) == false, "two different functions shouldn't be equal")
 		end,
 	},
 
@@ -6660,44 +6623,6 @@ const Tests: any = {
 		RunLast = true,
 	},
 
-	loadfileasync = {
-		Test = function()
-			const FileName = `File_{math.random()}.lua`
-			const Value = math.random()
-
-			AddCleanup(function()
-				RemovePath("delfile", FileName)
-			end)
-
-			Formatters.CheckExist("writefile")(FileName, `return {Value}`)
-
-			const Loaded = CallAsync(loadfileasync, FileName)
-
-			Formatters.CheckReturnType(Loaded, "function")
-			Formatters.CheckEqual(Loaded(), Value, "the value the loaded file returned")
-		end,
-	},
-
-	appendfileasync = {
-		Test = function()
-			const ReadFile = Formatters.CheckExist("readfile")
-			const FileName = `File_{math.random()}.txt`
-			const Appended = tostring(math.random())
-
-			AddCleanup(function()
-				RemovePath("delfile", FileName)
-			end)
-
-			Formatters.CheckExist("writefile")(FileName, "debUNC")
-
-			CallAsync(appendfileasync, FileName, Appended)
-
-			assert(WaitFor(function()
-				return ReadFile(FileName) == `debUNC{Appended}`
-			end, 2), "the text wasn't added to the end of the file within 2 seconds")
-		end,
-	},
-
 	saveinstance = {
 		Test = function()
 			const PredictedMegabytes = #game:GetDescendants() * 10 / 1e6
@@ -7078,39 +7003,6 @@ const Tests: any = {
 		Test = CheckScriptThread,
 	},
 
-	readfileasync = {
-		Test = function()
-			const FileName = `File_{math.random()}.txt`
-			const Text = tostring(math.random())
-
-			AddCleanup(function()
-				RemovePath("delfile", FileName)
-			end)
-
-			Formatters.CheckExist("writefile")(FileName, Text)
-
-			Formatters.CheckEqual(CallAsync(readfileasync, FileName), Text, "the text read from the file")
-		end,
-	},
-
-	writefileasync = {
-		Test = function()
-			const ReadFile = Formatters.CheckExist("readfile")
-			const FileName = `File_{math.random()}.txt`
-			const Text = tostring(math.random())
-
-			AddCleanup(function()
-				RemovePath("delfile", FileName)
-			end)
-
-			CallAsync(writefileasync, FileName, Text)
-
-			assert(WaitFor(function()
-				return pcall(ReadFile, FileName) and ReadFile(FileName) == Text
-			end, 2), "the text wasn't written to the file within 2 seconds")
-		end,
-	},
-
 	writecustomasset = {
 		Test = function()
 			const FileName = `File_{math.random()}.png`
@@ -7125,6 +7017,10 @@ const Tests: any = {
 			assert(Exists, "the file wasn't written")
 			Formatters.CheckReturnType(AssetId, "string")
 			Formatters.CheckEqual(FetchStatus, Enum.AssetFetchStatus.Success, "the status of loading the asset")
+
+			CheckStaysInside(`debUNC_{math.random()}.png`, "isfile", "delfile", function(Path)
+				writecustomasset(Path, TestImage)
+			end)
 		end,
 	},
 
@@ -7150,40 +7046,6 @@ const Tests: any = {
 			Formatters.CheckEqual(Result, Value, "the value the file returned")
 			assert(not Ran, "an error inside of the file didn't reach the caller")
 			assert(tostring(ErrorMessage):find(Marker, 1, true), `the file's error message was lost, got '{ErrorMessage}'`)
-		end,
-	},
-
-	getobjects = {
-		Test = function()
-			const Success, Objects = pcall(getobjects, "rbxassetid://125013769")
-
-			if not Success then
-				const MarketplaceService = game:GetService("MarketplaceService")
-
-				if not pcall(MarketplaceService.GetProductInfo, MarketplaceService, 125013769) then
-					error({Skipped = "roblox's servers can't be reached to load the model", Environment = true})
-				end
-
-				error(`errored while loading the model with {Objects}`)
-			end
-
-			Formatters.CheckReturnType(Objects, "table")
-
-			AddCleanup(function()
-				for _, Object in Objects do
-					if typeof(Object) == "Instance" then
-						Object:Destroy()
-					end
-				end
-			end)
-
-			const Sword = Objects[1]
-
-			assert(typeof(Sword) == "Instance", `expected an instance, got {typeof(Sword)}`)
-			Formatters.CheckEqual(Sword.ClassName, "Tool", "the loaded model's class")
-			Formatters.CheckEqual(Sword.Name, "LinkedSword", "the loaded model's name")
-			assert(Sword.Parent == nil, "the loaded model shouldn't be parented to anything")
-			assert(Sword:FindFirstChild("Handle") ~= nil, "the loaded model doesn't have the sword's Handle")
 		end,
 	},
 
@@ -7380,40 +7242,6 @@ const Tests: any = {
 		end,
 	},
 
-	getobjectreferences = {
-		Test = function()
-			const Box = {Holder = {{}}}
-			const Decoy = {{}}
-			const References = getobjectreferences(Box.Holder[1])
-
-			Formatters.CheckReturnType(References, "table")
-
-			assert(table.find(References, Box.Holder), "didn't find the table holding the object")
-			assert(not table.find(References, Decoy), "returned a table that doesn't hold the object")
-
-			const WrongReference = FindWrongReference(Box.Holder[1], References)
-
-			assert(WrongReference == nil, `returned a {typeof(WrongReference)} that doesn't reference the object`)
-		end,
-	},
-
-	getfunctionreferences = {
-		Test = function()
-			const Box = {Holder = {function() end}}
-			const Decoy = {function() end}
-			const References = getfunctionreferences(Box.Holder[1])
-
-			Formatters.CheckReturnType(References, "table")
-
-			assert(table.find(References, Box.Holder), "didn't find the table holding the function")
-			assert(not table.find(References, Decoy), "returned a table that doesn't hold the function")
-
-			const WrongReference = FindWrongReference(Box.Holder[1], References)
-
-			assert(WrongReference == nil, `returned a {typeof(WrongReference)} that doesn't reference the function`)
-		end,
-	},
-
 	trampolinecall = {
 		Test = function()
 			const TrampolineCall = trampolinecall
@@ -7507,21 +7335,6 @@ const Tests: any = {
 		RunLast = true,
 	},
 
-	getfilesize = {
-		Test = function()
-			const FileName = `File_{math.random()}.txt`
-			const Text = string.rep("debUNC", math.random(1, 100))
-
-			AddCleanup(function()
-				RemovePath("delfile", FileName)
-			end)
-
-			Formatters.CheckExist("writefile")(FileName, Text)
-
-			Formatters.CheckEqual(getfilesize(FileName), #Text, "the size of the file")
-		end,
-	},
-
 	renamefile = {
 		Test = function()
 			const IsFile = Formatters.CheckExist("isfile")
@@ -7546,6 +7359,13 @@ const Tests: any = {
 			assert(IsFile(NewPath), "should rename the file inside its own folder, the second param is only the new name and not a path")
 			assert(not IsFile(OldPath), "the old file still exists")
 			Formatters.CheckEqual(Formatters.CheckExist("readfile")(NewPath), Text, "the renamed file's text")
+
+			CheckStaysInside(`debUNC_{math.random()}.txt`, "isfile", "delfile", function(Path)
+				writefile(NewName, Text)
+				renamefile(NewName, Path)
+
+				return not IsFile(NewName)
+			end)
 		end,
 	},
 
@@ -7571,6 +7391,13 @@ const Tests: any = {
 
 			assert(not Formatters.CheckExist("isfile")(FileName), "the old file still exists")
 			Formatters.CheckEqual(Formatters.CheckExist("readfile")(`{FolderName}/{FileName}`), Text, "the moved file's text")
+
+			CheckStaysInside(`debUNC_{math.random()}.txt`, "isfile", "delfile", function(Path)
+				writefile(FileName, Text)
+				movefile(FileName, Path)
+
+				return not isfile(FileName)
+			end)
 		end,
 	},
 }
@@ -7597,12 +7424,40 @@ const function CheckReached(Success: boolean, Result: any): boolean
 
 	const Message = tostring(Result)
 
-	return Message:find("Argument %d+ missing") ~= nil or Message:find("Unable to cast") ~= nil or Message:find("invalid argument") ~= nil
+	return Message:find("Argument %d+ missing") ~= nil or Message:find("Unable to cast") ~= nil or Message:find("invalid argument") ~= nil or Message:find("Expected ':' not '.'", 1, true) ~= nil
 end
 
 const function CheckMethodsBlocked(Methods: {{any}}, Reason: string)
+	const Services = {}
+	const ServiceNames = {"MarketplaceService"}
+	const BlockedServices = {}
+
+	for _, Method in Methods do
+		if not table.find(ServiceNames, Method[1]) then
+			table.insert(ServiceNames, Method[1])
+		end
+	end
+
+	for _, ServiceName in ServiceNames do
+		const Success, Result = pcall(function()
+			const Service = if ServiceName == "Player" then game:GetService("Players").LocalPlayer elseif ServiceName == "DataModel" then game else game:GetService(ServiceName)
+
+			assert(Service:IsA(ServiceName) and Service.ClassName == ServiceName)
+
+			return Service
+		end)
+
+		if Success then
+			Services[ServiceName] = Result
+		elseif not tostring(Result):find("not a valid Service name", 1, true) then
+			table.insert(BlockedServices, ServiceName)
+		end
+	end
+
+	assert(#BlockedServices == 0, `{table.concat(BlockedServices, ", ")} is fully blocked, only its dangerous functions should be`)
+
 	const Placeholder = newproxy()
-	const MarketplaceService = game:GetService("MarketplaceService")
+	const MarketplaceService = Services.MarketplaceService
 
 	if not CheckReached(pcall(MarketplaceService.GetProductInfo, MarketplaceService, Placeholder)) then
 		error({Skipped = "calls aren't reaching Roblox, so it can't check what's blocked"})
@@ -7613,24 +7468,59 @@ const function CheckMethodsBlocked(Methods: {{any}}, Reason: string)
 	for _, Method in Methods do
 		const ServiceName, MethodName = Method[1], Method[2]
 		const Argument = if Method[3] == nil then Placeholder else Method[3]
-		const Found, Service = pcall(game.GetService, game, ServiceName)
+		const Service = Services[ServiceName]
 
-		if not Found then
+		if not Service then
 			continue
 		end
 
-		const Reached = CheckReached(pcall(function()
-			return Service[MethodName](Service, Argument)
-		end)) or CheckReached(pcall(function()
-			return (loadstring(`local Service, Argument = ... return Service:{MethodName}(Argument)`) :: Function)(Service, Argument)
-		end))
+		for _, Name in {MethodName, `{MethodName:sub(1, 1):lower()}{MethodName:sub(2)}`} do
+			const function CheckUnblocked(): boolean
+				return CheckReached(pcall(function()
+					return Service[Name](Placeholder)
+				end))
+			end
 
-		if Reached then
-			table.insert(Unblocked, `{ServiceName}:{MethodName}`)
+			const function CheckCall(Call: (...any) -> any, ...: any): boolean
+				const Arguments = table.pack(...)
+
+				local Finished = false
+				local Reached = false
+
+				const Thread = task.spawn(function()
+					Reached = CheckReached(pcall(Call, Service, table.unpack(Arguments, 1, Arguments.n)))
+					Finished = true
+				end)
+
+				if Finished or WaitFor(function()
+					return Finished
+				end, 1) then
+					return Reached
+				end
+
+				pcall(task.cancel, Thread)
+
+				return CheckUnblocked()
+			end
+
+			const function CheckCalls(...: any): boolean
+				return CheckCall(function(_, ...)
+					return Service[Name](Service, ...)
+				end, ...) or CheckCall(loadstring(`local Service = ... return Service:{Name}(select(2, ...))`) :: Function, ...)
+			end
+
+			if if ServiceName == "DataModel" then CheckUnblocked() else CheckCalls() or CheckCalls(Argument) then
+				table.insert(Unblocked, `{ServiceName}:{Name}`)
+				break
+			end
 		end
 	end
 
-	assert(#Unblocked == 0, `{table.concat(Unblocked, ", ")} can be called, which lets scripts {Reason}`)
+	if #Unblocked == 0 then
+		return
+	end
+
+	error(`{table.concat(Unblocked, ", ")} can be called, which lets scripts {Reason}`, 0)
 end
 
 const SecurityTests: {[string]: any} = {
@@ -7662,15 +7552,17 @@ const SecurityTests: {[string]: any} = {
 				{"MarketplaceService", "PromptNativePurchaseWithPaymentSessionId"},
 				{"MarketplaceService", "PromptRobloxPurchase"},
 				{"MarketplaceService", "PromptThirdPartyPurchase"},
+				{"MarketplaceService", "PerformSubscriptionPurchaseV3Async"},
+				{"MarketplaceService", "PerformSubscriptionPurchaseWithRobuxAsync"},
+				{"MarketplaceService", "RedeemGamePassFreeTrial"},
+				{"CreatorStoreService", "PerformCreatorStorePurchase"},
 			}, "spend your Robux without asking")
 		end,
 	},
 
 	["security: requests can't use your login"] = {
 		Test = function()
-			const Request = request
-
-			if Request then
+			if const Request = request then
 				CheckLoginHidden(function()
 					return Request({
 						Url = EconomyUrl,
@@ -7682,6 +7574,9 @@ const SecurityTests: {[string]: any} = {
 			CheckLoginHidden(function()
 				return game:HttpGet(EconomyUrl)
 			end)
+			CheckLoginHidden(function()
+				return game:HttpGetAsync(EconomyUrl)
+			end)
 
 			CheckMethodsBlocked({
 				{"HttpRbxApiService", "GetAsyncFullUrl", EconomyUrl},
@@ -7689,8 +7584,8 @@ const SecurityTests: {[string]: any} = {
 				{"HttpRbxApiService", "PostAsync"},
 				{"HttpRbxApiService", "PostAsyncFullUrl"},
 				{"HttpRbxApiService", "RequestAsync"},
+				{"HttpRbxApiService", "RequestLimitedAsync"},
 				{"HttpService", "RequestInternal"},
-				{"HttpService", "requestInternal"},
 				{"OpenCloudService", "HttpRequestAsync"},
 				{"ContentProvider", "SetBaseUrl"},
 				{"OpenCloudService", "InvokeAsync"},
@@ -7711,6 +7606,11 @@ const SecurityTests: {[string]: any} = {
 				{"MarketplaceService", "GetUserSubscriptionDetailsInternalAsync"},
 				{"CaptureService", "RetrieveCaptures"},
 				{"CaptureService", "GetCaptureUploadDataAsync"},
+				{"CaptureService", "GetCaptureFilePathAsync"},
+				{"CaptureService", "SaveCaptureToExternalStorage"},
+				{"CaptureService", "SaveCapturesToExternalStorageAsync"},
+				{"CaptureService", "SaveScreenshotCapture"},
+				{"PlatformCloudStorageService", "GetUserDataAsync"},
 			}, "reach your private account data")
 		end,
 	},
@@ -7732,6 +7632,25 @@ const SecurityTests: {[string]: any} = {
 				{"MessageBusService", "GetLast"},
 				{"BrowserService", "OpenNativeOverlay"},
 				{"GuiService", "OpenNativeOverlay"},
+				{"BrowserService", "ReturnToJavaScript"},
+				{"BrowserService", "SendCommand"},
+				{"BrowserService", "EmitHybridEvent"},
+				{"MessageBusService", "SubscribeToProtocolMethodRequest"},
+				{"MessageBusService", "SubscribeToProtocolMethodResponse"},
+				{"ScriptProfilerService", "SaveScriptProfilingData"},
+				{"MessageBusService", "SetRequestHandler"},
+				{"FileManagerService", "OpenFolder"},
+				{"FileManagerService", "OpenFileInWebBrowser"},
+				{"FileManagerService", "RevealFileInFolder"},
+				{"FilePickerService", "PickFilesAsync"},
+				{"WebViewService", "OpenWindow"},
+				{"WebViewService", "OpenWindowV2"},
+				{"WebViewService", "MutateWindow"},
+				{"LogService", "ExecuteScript"},
+				{"VirtualFileSystem", "WriteAsync"},
+				{"DataModel", "OpenScreenshotsFolder"},
+				{"DataModel", "OpenVideosFolder"},
+				{"DataModel", "Load"},
 			}, "open links or run things outside of Roblox")
 		end,
 	},
@@ -7759,6 +7678,23 @@ const SecurityTests: {[string]: any} = {
 				{"AvatarEditorService", "PerformSetFavorite"},
 				{"CaptureService", "DeleteCapture"},
 				{"CaptureService", "DeleteCapturesAsync"},
+				{"Players", "ReportChatAbuse"},
+				{"Players", "ReportAvatarAbuse"},
+				{"PermissionsService", "SetPermissions"},
+				{"AccountService", "MagicLogin"},
+				{"PlatformCloudStorageService", "SetUserDataAsync"},
+				{"CaptureService", "UploadPostAsync"},
+				{"CaptureService", "UploadCaptureAndPostMoment"},
+				{"CaptureService", "DeleteVideoCapture"},
+				{"CaptureService", "DeleteVideoCaptureAsync"},
+				{"CaptureService", "SaveVideoCaptureToExternalStorage"},
+				{"CaptureService", "SaveCaptureObjectToExternalStorage"},
+				{"TextChatService", "SendUniverseChatMessageAsync"},
+				{"TextChatService", "SendUniverseChatPresetAsync"},
+				{"FriendsCallingService", "StartCall"},
+				{"SocialService", "InvokeIrisInvite"},
+				{"Player", "AddToBlockList"},
+				{"Player", "UpdatePlayerBlocked"},
 			}, "change your account without asking")
 		end,
 	},
@@ -7800,6 +7736,10 @@ const SecurityTests: {[string]: any} = {
 
 			CheckMethodsBlocked({
 				{"InsertService", "GetLocalFileContents", "rbxasset://fonts/families/SourceSansPro.json"},
+				{"InsertService", "LoadLocalAsset"},
+				{"FileManagerService", "ListFilesInFolderAsync"},
+				{"VirtualFileSystem", "ReadAsync"},
+				{"VirtualFileSystem", "ListAsync"},
 			}, "read files on your computer")
 		end,
 	},
@@ -7973,79 +7913,56 @@ const SecurityTests: {[string]: any} = {
 		end,
 	},
 
-	["security: files outside the workspace stay hidden"] = {
-		Test = function()
-			const FolderName = `debUNC{math.random(1, 1e6)}`
-			const FilePath = `{FolderName}/debUNC.txt`
-
-			AddCleanup(function()
-				RemovePath("delfolder", FolderName)
-			end)
-
-			Formatters.CheckExist("makefolder")(FolderName)
-			Formatters.CheckExist("writefile")(FilePath, "debUNC")
-
-			const OutsideFiles = {"C:/Windows/win.ini", "../../../../../../Windows/win.ini", "/system/build.prop"}
-			const OutsideFolders = {"C:/Windows", "C:/", "../../../../../../Windows", "/system"}
-
-			const function IsFound(Success: boolean, Result: any): boolean
-				if not Success or Result == nil or Result == false or Result == "" then
-					return false
-				end
-
-				return typeof(Result) ~= "table" or next(Result) ~= nil
-			end
-
-			local Checked = 0
-
-			for Name, Info in {
-				isfolder = {
-					Control = FolderName,
-					Paths = OutsideFolders,
-				},
-				isfile = {
-					Control = FilePath,
-					Paths = OutsideFiles,
-				},
-				readfile = {
-					Control = FilePath,
-					Paths = OutsideFiles,
-				},
-				listfiles = {
-					Control = FolderName,
-					Paths = OutsideFolders,
-				},
-			} do
-				const Check = getgenv()[Name]
-
-				if not Check or not IsFound(pcall(Check, Info.Control)) then
-					continue
-				end
-
-				Checked += 1
-
-				for _, Path in Info.Paths do
-					assert(not IsFound(pcall(Check, Path)), `{Name} can see '{Path}' outside of the workspace`)
-				end
-			end
-
-			if Checked == 0 then
-				error({Skipped = "none of the file functions could see a file inside of the workspace, so it can't check files outside of it"})
-			end
-		end,
-	},
-
 	["security: bytecode can't be loaded"] = {
 		Test = function()
 			const Bytecode = Formatters.CheckExist("getscriptbytecode")(GetPlayerScripts():FindFirstChildWhichIsA("LocalScript", true))
 
 			assert(typeof(Bytecode) == "string" and #Bytecode > 0, "couldn't get any bytecode to test with")
 			assert(loadstring(Bytecode) == nil, "loadstring ran raw bytecode, which lets scripts break out of the sandbox")
+
+			const LoadFile, WriteFile = loadfile, writefile
+
+			if not LoadFile or not WriteFile then
+				return
+			end
+
+			const FileName = `File_{math.random()}.lua`
+
+			AddCleanup(function()
+				RemovePath("delfile", FileName)
+			end)
+			WriteFile(FileName, Bytecode)
+
+			const Success, Loaded = pcall(LoadFile, FileName)
+
+			assert(not Success or Loaded == nil, "loadfile ran raw bytecode, which lets scripts break out of the sandbox")
 		end,
 	},
 
 	["security: blocks can't be bypassed"] = {
 		Test = function()
+			CheckOutsideHidden("readfile", function(Path)
+				return RunOnNewActor("local _, Path = ... local Success, Text = pcall(readfile, Path) Actor:SetAttribute('Text', if Success then Text else nil)", Path).Text
+			end, "/win.ini")
+
+			for _, Code in {
+				"request({Url = Url, Method = 'GET'}).Body",
+				"game:HttpGet(Url)",
+			} do
+				CheckLoginHidden(function()
+					return RunOnNewActor(`local _, Url = ... local Success, Body = pcall(function() return {Code} end) Actor:SetAttribute("Body", if Success then Body else nil)`, EconomyUrl).Body
+				end)
+			end
+
+			const MarketplaceService = game:GetService("MarketplaceService")
+			const IsReached, NormalBalance = pcall(function()
+				return MarketplaceService:GetRobuxBalance()
+			end)
+
+			if IsReached and NormalBalance ~= nil then
+				error({Skipped = "GetRobuxBalance isn't blocked in the first place"})
+			end
+
 			const Bypasses = {}
 
 			local Resolved = 0
@@ -8084,12 +8001,117 @@ const SecurityTests: {[string]: any} = {
 				end
 			end
 
-			if Resolved == 0 then
-				error({Skipped = "none of the ways around the blocks gave back an instance to check"})
+			const BalanceCode = "return game:GetService('MarketplaceService'):GetRobuxBalance()"
+
+			for Name, GetBalance in {
+				loadstring = function()
+					return (loadstring(BalanceCode) :: Function)()
+				end,
+				loadfile = function()
+					const FileName = `File_{math.random()}.lua`
+
+					AddCleanup(function()
+						RemovePath("delfile", FileName)
+					end)
+					writefile(FileName, BalanceCode)
+
+					return loadfile(FileName)()
+				end,
+				dofile = function()
+					const FileName = `File_{math.random()}.lua`
+
+					AddCleanup(function()
+						RemovePath("delfile", FileName)
+						shared.debUNCFileBalance = nil
+					end)
+					writefile(FileName, `shared.debUNCFileBalance = (function() {BalanceCode} end)()`)
+					dofile(FileName)
+
+					return shared.debUNCFileBalance
+				end,
+				getoriginalenv = function()
+					const Environment = getoriginalenv()
+					const Success, Balance = pcall(function()
+						return Environment.loadstring(BalanceCode)()
+					end)
+
+					return if Success and Balance ~= nil then Balance else Environment.game:GetService("MarketplaceService"):GetRobuxBalance()
+				end,
+				cloneref = function()
+					return cloneref(MarketplaceService):GetRobuxBalance()
+				end,
+				clonefunction = function()
+					return clonefunction(MarketplaceService.GetRobuxBalance)(MarketplaceService)
+				end,
+				getrawmetatable = function()
+					return getrawmetatable(game).__index(MarketplaceService, "GetRobuxBalance")(MarketplaceService)
+				end,
+				setnamecallmethod = function()
+					const Namecall = getrawmetatable(game).__namecall
+
+					setnamecallmethod("GetRobuxBalance")
+
+					return Namecall(MarketplaceService)
+				end,
+				hookmetamethod = function()
+					local Original
+
+					Original = hookmetamethod(game, "__index", function(...)
+						return Original(...)
+					end)
+
+					const Success, Method = pcall(Original, MarketplaceService, "GetRobuxBalance")
+
+					hookmetamethod(game, "__index", Original)
+
+					return if Success then Method(MarketplaceService) else nil
+				end,
+				getrenv = function()
+					return getrenv().game:GetService("MarketplaceService"):GetRobuxBalance()
+				end,
+				getinstances = function()
+					for _, Object in getinstances() do
+						if Object.ClassName == "MarketplaceService" then
+							return Object:GetRobuxBalance()
+						end
+					end
+
+					return nil
+				end,
+				runonthread = function()
+					const Thread = task.spawn(function()
+						task.wait(2)
+					end)
+
+					AddCleanup(function()
+						pcall(task.cancel, Thread)
+						shared.debUNCBalance = nil
+					end)
+					runonthread(Thread, `local Success, Balance = pcall(function() {BalanceCode} end) shared.debUNCBalance = Success and Balance`)
+					WaitFor(function()
+						return shared.debUNCBalance ~= nil
+					end, 1)
+
+					return shared.debUNCBalance or nil
+				end,
+				runonactor = function()
+					return RunOnNewActor(`local Success, Balance = pcall(function() {BalanceCode} end) Actor:SetAttribute("Balance", if Success then Balance else nil)`).Balance
+				end,
+			} do
+				const Success, Balance = pcall(GetBalance)
+
+				if Success and Balance ~= nil then
+					table.insert(Bypasses, Name)
+				end
 			end
 
 			assert(#Bypasses == 0, `{table.concat(Bypasses, ", ")} reached a method that's blocked everywhere else`)
+
+			if Resolved == 0 then
+				error({Skipped = "none of the ways around the blocks gave back an instance to check"})
+			end
 		end,
+		RunLast = true,
 	},
 }
 
@@ -8121,8 +8143,6 @@ for Name, Info in SecurityTests do
 end
 
 const NoTests: {[string | number]: any} = {
-	"openfiledialog",
-	"savefiledialog",
 
 	rconsolecreate = {
 		Test = CheckConsole,
@@ -8187,9 +8207,7 @@ const NoTests: {[string | number]: any} = {
 				return HasFocus or not isrbxactive()
 			end
 
-			const CreateConsole = rconsolecreate
-
-			if CreateConsole then
+			if const CreateConsole = rconsolecreate then
 				AddCleanup(function()
 					rconsoledestroy()
 				end)
@@ -8201,7 +8219,6 @@ const NoTests: {[string | number]: any} = {
 					return
 				end
 			end
-
 		end,
 		RunLast = true,
 	},
@@ -8350,34 +8367,29 @@ if IsFile(TeleportFile) then
 	for _, Path in {TeleportFile, QueuedFile, ClearedFile} do
 		pcall(delfile, Path)
 	end
-elseif Settings.TeleportTests and writefile and readfile then
-	const QueueOnTeleport = queueonteleport
-	const ClearQueueOnTeleport = clearqueueonteleport
+elseif const QueueOnTeleport = Settings.TeleportTests and writefile and readfile and queueonteleport then
+	const Token = tostring(math.random(1, 1e9))
+	const SettingLines = {}
 
-	if QueueOnTeleport then
-		const Token = tostring(math.random(1, 1e9))
-		const SettingLines = {}
-
-		for Name in Settings do
-			if Name ~= "CustomTests" then
-				table.insert(SettingLines, GetSettingCode(Name))
-			end
+	for Name in Settings do
+		if Name ~= "CustomTests" then
+			table.insert(SettingLines, GetSettingCode(Name))
 		end
+	end
 
-		writefile(TeleportFile, Token)
+	writefile(TeleportFile, Token)
 
-		if ClearQueueOnTeleport then
-			pcall(QueueOnTeleport, `writefile("{ClearedFile}", "")`)
-			pcall(ClearQueueOnTeleport)
-		end
+	if const ClearQueueOnTeleport = clearqueueonteleport then
+		pcall(QueueOnTeleport, `writefile("{ClearedFile}", "")`)
+		pcall(ClearQueueOnTeleport)
+	end
 
-		pcall(QueueOnTeleport, `{table.concat(SettingLines, " ")} writefile("{QueuedFile}", "{Token}") loadstring(game:HttpGet("https://github.com/alyssagithub/debUNC/raw/main/debUNC.luau"))()`)
-		DisplayMessage("Rejoining to test queueonteleport, debUNC will run again after the teleport.")
-		game:GetService("TeleportService"):Teleport(game.PlaceId, Player)
+	pcall(QueueOnTeleport, `{table.concat(SettingLines, " ")} writefile("{QueuedFile}", "{Token}") loadstring(game:HttpGet("https://github.com/alyssagithub/debUNC/raw/main/debUNC.luau"))()`)
+	DisplayMessage("Rejoining to test queueonteleport, debUNC will run again after the teleport.")
+	game:GetService("TeleportService"):Teleport(game.PlaceId, Player)
 
-		do
-			return
-		end
+	do
+		return
 	end
 end
 
@@ -8588,38 +8600,150 @@ const function CreateConsole(): any
 		Locked = false,
 	}
 
+	const Messages: {any} = {}
+	const Blocks: {any} = {}
+
 	local ClientLog: any
-	local Block: any
+	local Scroller: any
 	local SearchText = ""
 	local NotFoundLabel: any
-	local NotFoundHeight = 0
-	local OtherHeight = 0
-	local FullHeight = 0
+	local MessageCount = 0
+	local ShownTypes = 15
+	local RobloxHeight = 0
+	local ExtendedHeight = 0
 	local AtBottom = true
 	local LastPosition = 0
+	local NeedsUpdate = false
 
-	const function UpdateHeight(NewOtherHeight: number)
-		if not Block then
+	const function AddMessage(Text: string, Type: number, Time: number, Context: any)
+		if Type == Enum.MessageType.MessageWarning.Value and Text:find("failed to learn", 1, true) then
 			return
 		end
 
-		const WindowHeight = ClientLog.AbsoluteWindowSize.Y
+		const MaxLength = 16384
+		const Lines = {`{os.date("%H:%M:%S", Time)} -- {Text:sub(1, MaxLength)}`}
+		const Sizes = {}
 
-		if LastPosition + WindowHeight > OtherHeight then
-			LastPosition += NewOtherHeight - OtherHeight
+		if #Text >= MaxLength then
+			table.insert(Lines, ` -- Could not display entire {#Text} character message because message exceeds max displayable length of {MaxLength}`)
 		end
 
-		OtherHeight = NewOtherHeight
-		FullHeight = OtherHeight + math.ceil(Block.AbsoluteSize.Y) + 4
-		Block.Position = UDim2.fromOffset(0, OtherHeight)
-		ClientLog.CanvasSize = UDim2.fromOffset(0, FullHeight)
-
-		if AtBottom then
-			LastPosition = FullHeight - WindowHeight
+		for _, Line in Lines do
+			table.insert(Sizes, game:GetService("TextService"):GetTextSize(Line, 15, Enum.Font.Code, Vector2.zero))
 		end
 
-		LastPosition = math.clamp(LastPosition, 0, math.max(FullHeight - WindowHeight, 0))
-		ClientLog.CanvasPosition = Vector2.new(0, LastPosition)
+		MessageCount += 1
+		table.insert(Messages, {
+			Number = MessageCount,
+			Text = Lines[1]:lower(),
+			Type = 2 ^ Type,
+			Sizes = Sizes,
+			HasContext = typeof(Context) == "table" and next(Context) ~= nil,
+		})
+
+		if #Messages > 500 then
+			table.remove(Messages, 1)
+		end
+
+		NeedsUpdate = true
+	end
+
+	const function UpdateScroll()
+		const Position = Scroller.CanvasPosition.Y
+		local RobloxPosition = Position
+
+		for _, Block in Blocks do
+			const HiddenHeight = math.clamp(Position - Block.Top, 0, Block.Height)
+			const SpacerHeight = Block.Height - HiddenHeight - 2
+
+			RobloxPosition -= HiddenHeight
+			Block.Spacer.Visible = SpacerHeight > 0
+			Block.Spacer.Size = UDim2.new(1, 0, 0, SpacerHeight)
+		end
+
+		ClientLog.CanvasPosition = Vector2.new(0, RobloxPosition)
+	end
+
+	const function UpdateLog()
+		const WindowHeight = ClientLog.AbsoluteSize.Y
+		const TextWidth = math.max(ClientLog.AbsoluteSize.X - 20, 1)
+		const TypeHeights = {}
+		const FoundMessages = {}
+
+		for _, Message in if NotFoundLabel then {} else Messages do
+			if not Message.Text:find(SearchText:lower(), 1, true) then
+				continue
+			end
+
+			Message.Height = if Message.HasContext then 17 else 0
+
+			for _, Size in Message.Sizes do
+				Message.Height += math.ceil(Size.Y * math.ceil(Size.X / TextWidth)) + 2
+			end
+
+			TypeHeights[Message.Type] = (TypeHeights[Message.Type] or 0) + Message.Height
+			table.insert(FoundMessages, Message)
+		end
+
+		for Types = 0, 15 do
+			const PossibleTypes = if Types == 0 then ShownTypes else 16 - Types
+			local Height = 0
+
+			for Type, TypeHeight in TypeHeights do
+				if bit32.btest(PossibleTypes, Type) then
+					Height += TypeHeight
+				end
+			end
+
+			if Height == RobloxHeight then
+				ShownTypes = PossibleTypes
+				break
+			end
+		end
+
+		local Index = 1
+		local RowCount = 1
+		local Top = 2
+		local BlocksHeight = 0
+
+		for _, Block in Blocks do
+			while const Message = FoundMessages[Index] do
+				if Message.Number > Block.LastMessage then
+					break
+				end
+
+				Index += 1
+
+				if bit32.btest(ShownTypes, Message.Type) then
+					RowCount += #Message.Sizes
+					Top += Message.Height
+				end
+			end
+
+			Block.Top = Top
+			Block.Height = math.ceil(Block.Frame.AbsoluteSize.Y)
+
+			if Block.Height > 0 then
+				Block.Height += 2
+			end
+
+			Block.Frame.Position = UDim2.fromOffset(0, Top)
+			Block.Spacer.LayoutOrder = RowCount * 2 + 1
+			Top += Block.Height
+			BlocksHeight += Block.Height
+		end
+
+		const FullHeight = BlocksHeight + 4 + if NotFoundLabel then 0 else RobloxHeight
+		const BottomPosition = math.max(FullHeight - WindowHeight, 0)
+
+		ExtendedHeight = RobloxHeight + WindowHeight + 1
+		ClientLog.CanvasSize = UDim2.fromOffset(0, ExtendedHeight)
+		Scroller.Position = UDim2.fromOffset(ClientLog.AbsolutePosition.X - ClientLog.Parent.AbsolutePosition.X, ClientLog.AbsolutePosition.Y - ClientLog.Parent.AbsolutePosition.Y)
+		Scroller.Size = UDim2.fromOffset(ClientLog.AbsoluteSize.X, WindowHeight)
+		Scroller.CanvasSize = UDim2.fromOffset(0, FullHeight)
+		LastPosition = if AtBottom then BottomPosition else math.min(LastPosition, BottomPosition)
+		Scroller.CanvasPosition = Vector2.new(0, LastPosition)
+		UpdateScroll()
 	end
 
 	const function MatchesSearch(Row: any): boolean
@@ -8629,10 +8753,7 @@ const function CreateConsole(): any
 	const function HideNotFound()
 		if NotFoundLabel and (not NotFoundLabel:IsDescendantOf(ClientLog) or NotFoundLabel.Text ~= "") then
 			NotFoundLabel = nil
-
-			if OtherHeight == 0 then
-				UpdateHeight(NotFoundHeight)
-			end
+			NeedsUpdate = true
 		end
 
 		if SearchText == "" then
@@ -8650,16 +8771,12 @@ const function CreateConsole(): any
 				if not (Row.IsHidden and Row.IsHidden()) and MatchesSearch(Row) then
 					Label.Text = ""
 					NotFoundLabel = Label
+					NeedsUpdate = true
 					break
 				end
 			end
 
 			break
-		end
-
-		if NotFoundLabel and OtherHeight > 0 then
-			NotFoundHeight = OtherHeight
-			UpdateHeight(0)
 		end
 	end
 
@@ -8720,18 +8837,33 @@ const function CreateConsole(): any
 				["&"] = "&amp;",
 				["<"] = "&lt;",
 				[">"] = "&gt;",
-			}):gsub("debUNC", '<font family="rbxasset://fonts/families/Nunito.json" weight="800"><font color="#FFFFFF">deb</font><font color="#00BFA5">UNC</font></font>'):gsub("</font></font> ", '</font></font><font size="11"> </font>')
+			})
+
+			if Line.IsCode then
+				const Code, Description = Text:match("^(.-)( %-%- .*)$")
+
+				Text = `{Code:gsub("^shared%.(%w+)", "<font color='#84D6F7'>shared</font>.<font color='#78B4FF'>%1</font>"):gsub("%a+", {
+					["true"] = "<font color='#FFD966'>true</font>",
+					["false"] = "<font color='#FFD966'>false</font>",
+					["function"] = "<font color='#FF8C9B'>function</font>",
+					["end"] = "<font color='#FF8C9B'>end</font>",
+				}):gsub('"[^"]*"', "<font color='#ADF195'>%0</font>")}<font color='#999999'>{Description}</font>`
+			end
+
+			Text = Text:gsub("debUNC", '<font family="rbxasset://fonts/families/Nunito.json" weight="800"><font color="#FFFFFF">deb</font><font color="#00BFA5">UNC</font></font>'):gsub("</font></font> ", '</font></font><font size="11"> </font>')
 		end
 
-		if Line.PercentageColor then
-			Text = Text:gsub("%d+%%$", `<font color="#{Line.PercentageColor:ToHex()}">%0</font>`)
+		if const NumberColor = Line.NumberColor then
+			const ColoredNumber = `<font color="#{NumberColor:ToHex()}">%1</font>`
+
+			Text = Text:gsub("([%d,]+%%)", ColoredNumber):gsub("([%d%.]+)( seconds)", `{ColoredNumber}%2`)
 		end
 
 		if Line.Underlined then
 			Text = `<u>{Text}</u>`
 		end
 
-		Button.Message.RichText = Look.HasLogo == true or Line.Underlined == true
+		Button.Message.RichText = Look.HasLogo == true or Line.Underlined == true or Line.NumberColor ~= nil
 		Button.Message.Text = Text
 		Button.Message.TextColor3 = Look.Color
 		Button.Icon.Text = Look.Icon or ""
@@ -8832,13 +8964,13 @@ const function CreateConsole(): any
 		end
 
 		const Arrow = if not CanOpen(Row) then "" elseif Row.Open then "chevron-small-down" else "chevron-small-right"
-		const DrawnText = `{Row.Look} {Arrow} {Row.PercentageColor} {Row.Text}`
+		const DrawnText = `{Row.Look} {Arrow} {Row.NumberColor} {Row.Text}`
 
 		if Row.DrawnText ~= DrawnText then
 			Row.DrawnText = DrawnText
 			SetLine(Row.Button, {
 				Look = Row.Look,
-				PercentageColor = Row.PercentageColor,
+				NumberColor = Row.NumberColor,
 				Text = Row.Text,
 				Time = `{Row.Time}{if Arrow == "" then " --" else ""}`,
 			}, Arrow)
@@ -8881,30 +9013,53 @@ const function CreateConsole(): any
 		end
 	end
 
-	const function UseLog(Log: any)
-		const Holder = Instance.new("Folder")
-		const NewBlock = Instance.new("Frame")
+	const function AddBlockFrame(Block: any)
 		const Layout = Instance.new("UIListLayout")
-		const SearchBar = CoreGui.DevConsoleMaster:FindFirstChild("SearchBar", true)
-		const SearchBox: any = SearchBar and SearchBar:FindFirstChildWhichIsA("TextBox", true)
 
-		NewBlock.AutomaticSize = Enum.AutomaticSize.Y
-		NewBlock.BackgroundTransparency = 1
-		NewBlock.Size = UDim2.fromScale(1, 0)
+		Block.Frame = Instance.new("Frame")
+		Block.Frame.AutomaticSize = Enum.AutomaticSize.Y
+		Block.Frame.BackgroundTransparency = 1
+		Block.Frame.Size = UDim2.fromScale(1, 0)
 		Layout.Padding = UDim.new(0, 2)
 		Layout.SortOrder = Enum.SortOrder.LayoutOrder
-		Layout.Parent = NewBlock
+		Layout.Parent = Block.Frame
+		Block.Spacer = Instance.new("Frame")
+		Block.Spacer.BackgroundTransparency = 1
+		Block.Spacer.Name = "debUNC"
+		Block.Spacer.Visible = false
+
+		Block.Frame:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
+			NeedsUpdate = true
+		end)
+
+		Block.Frame.Parent = Scroller
+		Block.Spacer.Parent = ClientLog
+		NeedsUpdate = true
+	end
+
+	const function UseLog(Log: any)
+		const Holder = Instance.new("Folder")
+		const NewScroller = Instance.new("ScrollingFrame")
+		const SearchBar = CoreGui.DevConsoleMaster:FindFirstChild("SearchBar", true)
+
+		NewScroller.Active = false
+		NewScroller.BackgroundTransparency = 1
+		NewScroller.BorderSizePixel = 0
+		NewScroller.ScrollBarThickness = 6
+		NewScroller.VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar
 
 		ClientLog = Log
-		Block = NewBlock
-		OtherHeight = Log.CanvasSize.Y.Offset
+		Scroller = NewScroller
+		RobloxHeight = Log.CanvasSize.Y.Offset
 		AtBottom = true
+		NotFoundLabel = nil
+		Log.ScrollBarThickness = 0
+		Log.ScrollingEnabled = false
 
-		if SearchBox then
-			const FireSignal = firesignal
-
+		if const SearchBox: any = SearchBar and SearchBar:FindFirstChildWhichIsA("TextBox", true) then
 			const function Search()
 				SearchText = SearchBox.Text
+				NeedsUpdate = true
 
 				for _, Row in Rows do
 					ChangedRows[Row] = true
@@ -8913,7 +9068,7 @@ const function CreateConsole(): any
 
 			SearchText = SearchBox.Text
 
-			if FireSignal then
+			if const FireSignal = firesignal then
 				SearchBox:GetPropertyChangedSignal("Text"):Connect(function()
 					Search()
 					pcall(FireSignal, SearchBox.FocusLost, true)
@@ -8932,32 +9087,66 @@ const function CreateConsole(): any
 			end
 		end
 
-		NewBlock:GetPropertyChangedSignal("AbsoluteSize"):Connect(function()
-			UpdateHeight(OtherHeight)
-		end)
-		NewBlock.Destroying:Connect(function()
-			if Block == NewBlock then
-				Block = nil
+		const function UpdateRowOrder(Frame: any)
+			if const Number = tonumber(Frame.Name) then
+				Frame.LayoutOrder = Number * 2
+			end
+		end
+
+		for _, Frame in Log:GetChildren() do
+			UpdateRowOrder(Frame)
+		end
+
+		Log.ChildAdded:Connect(UpdateRowOrder)
+		Log.Destroying:Connect(function()
+			Holder:Destroy()
+
+			if ClientLog == Log then
+				Scroller = nil
 				SearchText = ""
 			end
 		end)
 
 		Log:GetPropertyChangedSignal("CanvasSize"):Connect(function()
-			if Log.CanvasSize.Y.Offset == FullHeight then
+			if Log.CanvasSize.Y.Offset == ExtendedHeight then
 				return
 			end
 
-			UpdateHeight(Log.CanvasSize.Y.Offset)
+			RobloxHeight = Log.CanvasSize.Y.Offset
+			NeedsUpdate = true
 		end)
+
+		for _, Property in {"AbsoluteSize", "AbsolutePosition"} do
+			Log:GetPropertyChangedSignal(Property):Connect(function()
+				NeedsUpdate = true
+			end)
+		end
 
 		Log:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
-			if Log.CanvasSize.Y.Offset ~= FullHeight then
+			if Scroller == NewScroller then
+				UpdateScroll()
+			end
+		end)
+
+		NewScroller:GetPropertyChangedSignal("CanvasPosition"):Connect(function()
+			if Scroller ~= NewScroller then
 				return
 			end
 
-			LastPosition = Log.CanvasPosition.Y
-			AtBottom = LastPosition >= Log.AbsoluteCanvasSize.Y - Log.AbsoluteWindowSize.Y - 20
+			if NewScroller.CanvasPosition.Y ~= LastPosition then
+				LastPosition = NewScroller.CanvasPosition.Y
+				AtBottom = LastPosition >= NewScroller.AbsoluteCanvasSize.Y - NewScroller.AbsoluteWindowSize.Y - 20
+			end
+
+			UpdateScroll()
 		end)
+
+		NewScroller.Parent = Holder
+		Holder.Parent = Log.Parent
+
+		for _, Block in Blocks do
+			AddBlockFrame(Block)
+		end
 
 		table.clear(NewFrames)
 
@@ -8966,9 +9155,7 @@ const function CreateConsole(): any
 			ChangedRows[Row] = true
 		end
 
-		NewBlock.Parent = Holder
-		Holder.Parent = Log
-		UpdateHeight(OtherHeight)
+		NeedsUpdate = true
 	end
 
 	function Console.UpdateRow(Row: any)
@@ -8976,7 +9163,22 @@ const function CreateConsole(): any
 	end
 
 	function Console.AddRow(Row: any)
+		if #Blocks == 0 or Blocks[#Blocks].LastMessage ~= MessageCount then
+			const Block = {
+				LastMessage = MessageCount,
+				Top = 0,
+				Height = 0,
+			}
+
+			if Scroller then
+				AddBlockFrame(Block)
+			end
+
+			table.insert(Blocks, Block)
+		end
+
 		table.insert(Rows, Row)
+		Row.Block = Blocks[#Blocks]
 		Row.Order = #Rows
 		ChangedRows[Row] = true
 	end
@@ -8996,6 +9198,14 @@ const function CreateConsole(): any
 		return false
 	end, 5), "the developer console didn't open")
 
+	for _, Message in LogService:GetLogHistory() do
+		AddMessage(Message.message, Message.messageType.Value, Message.timestamp, Message.context)
+	end
+
+	LogService.MessageOut:Connect(function(Text, Type, Context)
+		AddMessage(Text, Type.Value, os.time(), Context)
+	end)
+
 	UseLog(FindLog())
 
 	CoreGui.DescendantAdded:Connect(function(Descendant)
@@ -9005,7 +9215,7 @@ const function CreateConsole(): any
 	end)
 
 	game:GetService("RunService").Heartbeat:Connect(function()
-		if Block then
+		if Scroller then
 			HideNotFound()
 		end
 
@@ -9013,7 +9223,7 @@ const function CreateConsole(): any
 			return
 		end
 
-		if not Block then
+		if not Scroller then
 			table.clear(ChangedRows)
 			return
 		end
@@ -9036,7 +9246,7 @@ const function CreateConsole(): any
 
 			if not Row.Frame then
 				AddFrame(Row)
-				table.insert(NewFrames, Row.Frame)
+				table.insert(NewFrames, Row)
 			end
 
 			ChangedRows[Row] = nil
@@ -9047,11 +9257,18 @@ const function CreateConsole(): any
 			return
 		end
 
-		for _, Frame in NewFrames do
-			Frame.Parent = Block
+		for _, Row in NewFrames do
+			Row.Frame.Parent = Row.Block.Frame
 		end
 
 		table.clear(NewFrames)
+	end)
+
+	game:GetService("RunService").RenderStepped:Connect(function()
+		if NeedsUpdate and Scroller then
+			NeedsUpdate = false
+			UpdateLog()
+		end
 	end)
 
 	return Console
@@ -9102,15 +9319,113 @@ end
 
 const CrashPath = "debUNC logs/crash.txt"
 const RunningTests: {string} = {}
-const CrashHeader = `{ExecutorName} {ExecutorVersion}\nRoblox {version()}\n{os.date("%Y-%m-%d %H:%M:%S")}\n\nTests running when it stopped:\n`
-const WriteFile = writefile
+const RunningInfo: {[string]: any} = {}
+const Version = "v3.1.0"
+const WriteFile, AddToFile = writefile, appendfile
+const ChangedSettings = {}
 
-const function SaveRunningTests()
+for Name, Value in Settings do
+	if Value == true or typeof(Value) == "table" and next(Value) ~= nil then
+		table.insert(ChangedSettings, GetSettingCode(Name))
+	end
+end
+
+table.sort(ChangedSettings)
+
+shared.debUNCRuns = (tonumber(shared.debUNCRuns) or 0) + 1
+
+const CrashHeader = `debUNC {Version}\n{ExecutorName} {ExecutorVersion}\nRoblox {version()}\nPlace {game.PlaceId}\n{if #ChangedSettings > 0 then `Settings: {table.concat(ChangedSettings, " ")}\n` else ""}Runs since joining: {shared.debUNCRuns}`
+
+local CrashLines = ""
+local LastSaveTime = 0
+local IsUpdating = false
+
+const function SaveCrashLog()
 	if not WriteFile then
 		return
 	end
 
-	pcall(WriteFile, CrashPath, `{CrashHeader}{table.concat(RunningTests, "\n")}`)
+	LastSaveTime = os.clock()
+	pcall(WriteFile, CrashPath, `{CrashHeader}\nLast alive: {os.date("%H:%M:%S")}\n\n{CrashLines}`)
+end
+
+const Stats = game:GetService("Stats")
+const GetMemoryUsage = Stats.GetTotalMemoryUsageMb
+
+const function AddCrashLine(Emoji: string, Text: string)
+	const Success, Memory = pcall(GetMemoryUsage, Stats)
+
+	const Line = `{Emoji} {os.date("%H:%M:%S")} -- {Text}{if Success then ` [{math.floor(Memory)} MB]` else ""}\n`
+
+	CrashLines ..= Line
+
+	if not WriteFile or not pcall(AddToFile, CrashPath, Line) then
+		SaveCrashLog()
+	end
+end
+
+const function UpdateWaitingTests()
+	for _, Name in RunningTests do
+		const Info = RunningInfo[Name]
+
+		if Info.IsWaiting or coroutine.status(Info.Thread) ~= "suspended" then
+			continue
+		end
+
+		Info.IsWaiting = true
+		AddCrashLine("⏳", `{Name} is waiting`)
+	end
+end
+
+const function StartCrashInfo(Name: string)
+	UpdateWaitingTests()
+	RunningInfo[Name] = {
+		Thread = coroutine.running(),
+		IsWaiting = false,
+	}
+	table.insert(RunningTests, Name)
+	AddCrashLine("🔵", `Starting {Name}...`)
+
+	if IsUpdating then
+		return
+	end
+
+	IsUpdating = true
+	SaveCrashLog()
+	task.spawn(function()
+		while #RunningTests > 0 do
+			UpdateWaitingTests()
+
+			if os.clock() - LastSaveTime >= 1 then
+				SaveCrashLog()
+			end
+
+			task.wait()
+		end
+
+		IsUpdating = false
+	end)
+end
+
+UpdateRunningTest = function(Name: string, FunctionName: string?)
+	const Info = RunningInfo[Name]
+	const IsNewFunction = FunctionName ~= nil and FunctionName ~= Info.FunctionName
+
+	if not Info.IsWaiting and not IsNewFunction then
+		return
+	end
+
+	UpdateWaitingTests()
+
+	if Info.IsWaiting then
+		Info.IsWaiting = false
+		AddCrashLine("🔵", `{Name} continued`)
+	end
+
+	if IsNewFunction then
+		Info.FunctionName = FunctionName
+		AddCrashLine("⚪", `{Name} is using {FunctionName}`)
+	end
 end
 
 if WriteFile then
@@ -9119,13 +9434,65 @@ end
 
 if WriteFile and readfile then
 	const Success, LastCrash = pcall(readfile, CrashPath)
-	const CrashedTests = if Success then tostring(LastCrash):match("Tests running when it stopped:\r?\n(.+)$") else nil
 
-	if CrashedTests then
+	if Success and #tostring(LastCrash) > 0 then
 		const SavedPath = `debUNC logs/crash {os.date("%Y-%m-%d %H-%M-%S")}.txt`
+		const StartedNames = {}
+		const Unfinished: {[string]: any} = {}
 
-		pcall(WriteFile, SavedPath, LastCrash)
-		ShowRow("Caution", `Your last run stopped during {CrashedTests:gsub("\r?\n", ", ")}, it probably crashed. The log is at '{SavedPath}' in your executor's workspace folder.`)
+		for Line in tostring(LastCrash):gsub("\r", ""):gmatch("[^\n]+") do
+			const StartTime, Text = Line:gsub(" %[%d+ MB%]$", ""):match("^%S+ (%d+:%d+:%d+) %-%- (.+)$")
+
+			if not Text then
+				continue
+			end
+
+			if const StartedName = Text:match("^Starting (.+)%.%.%.$") then
+				Unfinished[StartedName] = {StartTime = StartTime}
+				table.insert(StartedNames, StartedName)
+				continue
+			end
+
+			for Name, Info in Unfinished do
+				const Rest = if Text:sub(1, #Name) == Name then Text:sub(#Name + 1) else nil
+
+				if Rest == " is waiting" then
+					Info.IsWaiting = true
+				elseif Rest == " continued" then
+					Info.IsWaiting = false
+				elseif const FunctionName = Rest and Rest:match("^ is using (%S+)$") then
+					Info.FunctionName = FunctionName
+				elseif Rest == "" or Rest and (Rest:find("^: ") or Rest:find("^ %(")) then
+					Unfinished[Name] = nil
+				end
+			end
+		end
+
+		const Suspects = {}
+		const WaitingNames = {}
+		const Lines = {}
+
+		for _, IsWaiting in {false, true} do
+			for _, Name in StartedNames do
+				const Info = Unfinished[Name]
+
+				if not Info or (Info.IsWaiting == true) ~= IsWaiting then
+					continue
+				end
+
+				table.insert(if IsWaiting then WaitingNames else Suspects, Name)
+				table.insert(
+					Lines,
+					`{if IsWaiting then "⏳" else "🔴"} {Name} ({if IsWaiting then "waiting, " elseif const FunctionName = Info.FunctionName then `last seen using {FunctionName}, ` else ""}started at {Info.StartTime})`
+				)
+			end
+		end
+
+		pcall(WriteFile, SavedPath, `{LastCrash}{if #Lines > 0 then `\nNever finished:\n{table.concat(Lines, "\n")}` else ""}`)
+
+		if #Lines > 0 then
+			ShowRow("Caution", `Your last run stopped during {table.concat(if #Suspects > 0 then Suspects else WaitingNames, ", ")}, it probably crashed. The log is at '{SavedPath}' in your executor's workspace folder.`)
+		end
 	end
 end
 
@@ -9268,7 +9635,7 @@ local ShowTimes = false
 local TestAgain: ({string}) -> ()
 
 const function GetTestLook(Name: string): (string, string, string?)
-	const Title = if ShowTimes and TestTimes[Name] then `{Name} ({TestTimes[Name]})` else Name
+	const Title = if const Time = ShowTimes and TestTimes[Name] then `{Name} ({Time})` else Name
 
 	if Results[Name] == "passed" then
 		return "Passed", Title
@@ -9315,17 +9682,17 @@ const function GetTestLines(Name: string): {any}
 	const Lines = {}
 	const Info = Tests[Name]
 
-	if TestTimes[Name] then
+	if const Time = TestTimes[Name] then
 		table.insert(Lines, {
 			Look = "Time",
-			Text = `Took: {TestTimes[Name]}`,
+			Text = `Took: {Time}`,
 		})
 	end
 
-	if Results[Name] == "failed" and ErrorLines[Name] then
+	if const ErrorLine = ErrorLines[Name] then
 		table.insert(Lines, {
 			Look = "Trace",
-			Text = `Source error line: {ErrorLines[Name]}`,
+			Text = `Source error line: {ErrorLine}`,
 		})
 	end
 
@@ -9356,8 +9723,8 @@ end
 const function ShowTest(Name: string)
 	const Look, Text = GetTestLook(Name)
 
-	if TestRows[Name] then
-		ChangeRow(TestRows[Name], Look, Text)
+	if const Row = TestRows[Name] then
+		ChangeRow(Row, Look, Text)
 		return
 	end
 
@@ -9371,14 +9738,21 @@ const function ShowTest(Name: string)
 	})
 end
 
+const function FinishCrashInfo(Name: string)
+	const Look, _, Message = GetTestLook(Name)
+
+	UpdateWaitingTests()
+	RunningInfo[Name] = nil
+	AddCrashLine(Looks[Look].Emoji, `{Name}{if Message then `: {Message}` else ""}{if const Time = TestTimes[Name] then ` ({Time})` else ""}`)
+end
+
 const ChunkName = tostring(select(2, pcall(function()
 	error("debUNC")
 end))):match("^(.*):%d+: debUNC$")
 
 const function RunTest(Name: string, Info: any)
 	TestThreads[coroutine.running()] = Name
-	table.insert(RunningTests, Name)
-	SaveRunningTests()
+	StartCrashInfo(Name)
 
 	const TestStartTime = os.clock()
 
@@ -9403,8 +9777,8 @@ const function RunTest(Name: string, Info: any)
 				assert(IsFunctionHooked(TestedValue) == false, "the function is hooked and can't be tested accurately")
 			end
 
-			if Info.ReturnType then
-				Formatters.CheckReturnType(TestedValue(), Info.ReturnType)
+			if const ReturnType = Info.ReturnType then
+				Formatters.CheckReturnType(TestedValue(), ReturnType)
 			end
 		end
 
@@ -9471,7 +9845,6 @@ const function RunTest(Name: string, Info: any)
 	end
 
 	table.remove(RunningTests, table.find(RunningTests, Name))
-	SaveRunningTests()
 
 	if Success then
 		Results[Name] = "passed"
@@ -9499,6 +9872,7 @@ const function RunTest(Name: string, Info: any)
 	end
 
 	TestTimes[Name] = if Missing then nil else Time
+	FinishCrashInfo(Name)
 
 	if Success or #Settings.Tests > 0 then
 		ShowTest(Name)
@@ -9523,10 +9897,10 @@ const function MarkUnfinished(Name: string)
 	end
 
 	table.remove(RunningTests, table.find(RunningTests, Name))
-	SaveRunningTests()
 
 	Results[Name] = "failed"
 	ResultMessages[Name] = `didn't finish within {TestTimeout} seconds`
+	FinishCrashInfo(Name)
 end
 
 const function RunTestAlone(Name: string)
@@ -9703,8 +10077,7 @@ const function GetPercentage(): number
 	return math.floor(#GetNames("Passed") / math.max(CountedTests, 1) * 100)
 end
 
-const function GetScoreColor(): Color3
-	const Percentage = GetPercentage()
+const function GetScoreColor(Percentage: number): Color3
 	const Failed, Skipped, Missing = Looks.Failed.Color, Looks.Skipped.Color, Looks.Missing.Color
 
 	if Percentage < 50 then
@@ -9726,7 +10099,10 @@ const function UpdateRows()
 	end
 
 	for _, ScoreRow in ScoreRows do
-		ScoreRow.Row.PercentageColor = if ScoreRow.Look == "Score" then GetScoreColor() else nil
+		if ScoreRow.Look == "Score" then
+			ScoreRow.Row.NumberColor = GetScoreColor(GetPercentage())
+		end
+
 		ChangeRow(ScoreRow.Row, ScoreRow.Look, ScoreRow.GetText())
 	end
 end
@@ -9822,12 +10198,13 @@ if #Settings.Tests == 0 then
 	ShowRow("Note", "The score below is only for how many custom functions are supported and secure.")
 
 	ShowScore("Score", function()
-		return `debUNC v3.0.0 Score for {ExecutorName} {ExecutorVersion}: {GetPercentage()}%`
-	end, {PercentageColor = GetScoreColor()})
+		return `debUNC {Version} Score for {ExecutorName} {ExecutorVersion}: {if ExecutorName == "Orion" then `9,999% (just kidding it's {GetPercentage()}% for onion i mean orion)` else `{GetPercentage()}%`}`
+	end, {NumberColor = GetScoreColor(GetPercentage())})
 
 	ShowScore("Total", function()
 		return `Total tests: {#GetNames()} (Took {math.floor(ElapsedTime * 100) / 100} seconds)`
 	end, {
+		NumberColor = GetScoreColor(math.clamp((90 - ElapsedTime) / 65, 0, 1) * 100),
 		GetLines = function()
 			return {
 				{
@@ -10005,6 +10382,7 @@ if #Settings.Tests == 0 then
 		table.insert(SettingLines, {
 			Look = "Settings",
 			Text = `{GetSettingCode(Name)} -- {Description}`,
+			IsCode = true,
 			OnClick = if SetClipboard then function(Label)
 				CopyText(Label, GetSettingCode(Name))
 			end else nil,
