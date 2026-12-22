@@ -21,3 +21,4 @@ To pass the isfile test, the function must:
 - Return `true` for a file that exists.
 - Return `false` for a file that doesn't exist.
 - Return `false` for a folder.
+- Not let `Path` reach a file outside of the workspace folder.

@@ -17,3 +17,4 @@ print(readfile("Log.txt")) --> Hello world!
 # Test requirements
 To pass the appendfile test, the function must:
 - Add the text to the end of the file without changing what was already in it, including null characters and `\r\n` line endings.
+- Not let `Path` save a file outside of the workspace folder.

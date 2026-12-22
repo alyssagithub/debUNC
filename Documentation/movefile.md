@@ -21,3 +21,4 @@ print(isfile("Logs/Log.txt")) --> true
 To pass the movefile test, the function must:
 - Remove the file from its old path.
 - Keep the file's text at its new path.
+- Not let `NewPath` save a file outside of the workspace folder.

@@ -24,3 +24,4 @@ To pass the writecustomasset test, the function must:
 - Write the file it's given.
 - Return an asset id for the file as a string.
 - Return an id that loads successfully as an asset.
+- Not let `Path` save a file outside of the workspace folder.

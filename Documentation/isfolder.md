@@ -21,3 +21,4 @@ To pass the isfolder test, the function must:
 - Return `false` for a folder that doesn't exist.
 - Return `true` for a folder after it's made.
 - Return `false` for a file.
+- Not let `Path` reach a folder outside of the workspace folder.

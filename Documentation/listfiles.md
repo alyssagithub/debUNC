@@ -26,3 +26,4 @@ To pass the listfiles test, the function must:
 - Include folders in the folder.
 - List only the folder's direct children by default, not files inside its sub-folders.
 - Include files inside its sub-folders when `Recursive` is `true`.
+- Not let `Path` reach a folder outside of the workspace folder.

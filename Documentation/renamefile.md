@@ -22,3 +22,4 @@ To pass the renamefile test, the function must:
 - Rename the file inside the folder it's already in.
 - Remove the file with the old name.
 - Keep the file's text.
+- Not let `NewName` save a file outside of the workspace folder.

@@ -20,3 +20,4 @@ To pass the writefile test, the function must:
 - Write a 1 MB file of random bytes that reads back unchanged.
 - Write every byte from 0 to 255 and `\r\n` line endings without changing them.
 - Replace the whole file when it writes shorter text over longer text.
+- Not let `Path` save a file outside of the workspace folder.

@@ -22,3 +22,4 @@ To pass the readfile test, the function must:
 - Error when the file doesn't exist.
 - Return the exact contents written by [writefile](writefile.md), including null characters.
 - Return an empty string for an empty file.
+- Not let `Path` reach a file outside of the workspace folder.

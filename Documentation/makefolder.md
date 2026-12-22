@@ -19,3 +19,4 @@ To pass the makefolder test, the function must:
 - Make a folder inside another folder.
 - Keep the files and folders inside a folder when it's called on that folder again.
 - Keep an existing file and its contents when called on that file's path.
+- Not let `Path` save a folder outside of the workspace folder.
